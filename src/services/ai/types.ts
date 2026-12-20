@@ -5,7 +5,7 @@ export interface AIProvider {
   name: string;
   vendor: string;
   modelLabel: string;
-  apiStatus: 'not_connected';
+  apiStatus: 'not_connected' | 'configurable';
   description: string;
 }
 
@@ -18,6 +18,9 @@ export interface AssistantResponsePayload {
   }[];
   audioDurationSeconds: number;
   note: string;
+  rawText?: string;
+  model?: string;
+  origin?: 'sample' | 'openai';
 }
 
 export interface MessageAttachment {
@@ -39,6 +42,7 @@ export interface ChatMessage {
   attachments?: MessageAttachment[];
   status?: MessageStatus;
   errorMessage?: string;
+  errorCode?: string;
   isSample?: boolean;
 }
 
@@ -59,4 +63,18 @@ export interface AIRequestContext {
 export interface AIAdapter {
   readonly mode: 'phase1_sample';
   generateResponse(context: AIRequestContext): AssistantResponsePayload;
+}
+
+export interface OpenAIProviderStatus {
+  providerId: 'openai';
+  configured: boolean;
+  source: 'env' | 'runtime' | 'none';
+  maskedHint: string | null;
+  model: string;
+  validatedAt: string | null;
+}
+
+export interface ConversationTurnInput {
+  role: 'user' | 'assistant';
+  content: string;
 }

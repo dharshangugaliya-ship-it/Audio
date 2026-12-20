@@ -19,6 +19,7 @@ interface AnswerEntryProps {
   onToggleExpand: (messageId: string) => void;
   onToggleSave: (messageId: string) => void;
   onRetry?: (messageId: string) => void;
+  onOpenSettings?: () => void;
   readingScale: ReadingScale;
   isLast?: boolean;
 }
@@ -56,6 +57,7 @@ export function AnswerEntry({
   onToggleExpand,
   onToggleSave,
   onRetry,
+  onOpenSettings,
   readingScale,
   isLast = false,
 }: AnswerEntryProps) {
@@ -126,6 +128,7 @@ export function AnswerEntry({
   }
 
   if (message.status === 'loading') {
+    const isLiveOpenAI = message.providerId === 'openai' && !message.isSample;
     return (
       <article
         data-testid="assistant-loading"
@@ -135,9 +138,11 @@ export function AnswerEntry({
       >
         <div className="max-w-[64ch] space-y-4">
           <div className="flex items-center gap-2 text-[11.5px] text-[var(--audio-ink-muted)]">
-            <span className="font-medium text-[var(--audio-accent)]">Preparing</span>
+            <span className="font-medium text-[var(--audio-accent)]">
+              {isLiveOpenAI ? 'Thinking' : 'Preparing'}
+            </span>
             <span aria-hidden="true">·</span>
-            <span>Demonstration response</span>
+            <span>{isLiveOpenAI ? 'Waiting for OpenAI response' : 'Demonstration response'}</span>
           </div>
           <div className="space-y-2.5 pt-1">
             <div className="h-6 w-3/4 rounded bg-[var(--audio-surface-subtle)] animate-pulse" />
@@ -150,6 +155,8 @@ export function AnswerEntry({
   }
 
   if (message.status === 'error') {
+    const needsKey =
+      message.errorCode === 'MISSING_KEY' || message.errorCode === 'INVALID_KEY';
     return (
       <article
         data-testid="assistant-error"
@@ -158,23 +165,34 @@ export function AnswerEntry({
       >
         <div className="max-w-[64ch] rounded-md border border-[var(--audio-border-strong)]/60 bg-[var(--audio-surface-subtle)] px-4 py-4 space-y-3">
           <div className="flex items-center gap-2 text-[11.5px] text-[var(--audio-ink-muted)]">
-            <span className="font-medium text-[var(--audio-ink)]">Unable to prepare response</span>
+            <span className="font-medium text-[var(--audio-ink)]">Unable to complete request</span>
             <span aria-hidden="true">·</span>
-            <span>Demonstration mode</span>
+            <span>{provider.vendor}</span>
           </div>
           <p className="text-[13.5px] text-[var(--audio-ink-secondary)] leading-relaxed">
-            {message.errorMessage ?? 'Something interrupted preparing the sample response. Try again below.'}
+            {message.errorMessage ?? 'Something interrupted preparing the response. Please retry.'}
           </p>
-          {onRetry && (
-            <button
-              type="button"
-              onClick={() => onRetry(message.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--audio-border-strong)] bg-[var(--audio-surface-elevated)] hover:border-[var(--audio-ink)] text-[12px] font-medium text-[var(--audio-ink)] audio-panel-transition"
-            >
-              <RotateCcw size={13} strokeWidth={1.6} />
-              <span>Retry</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {onRetry && (
+              <button
+                type="button"
+                onClick={() => onRetry(message.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--audio-border-strong)] bg-[var(--audio-surface-elevated)] hover:border-[var(--audio-ink)] text-[12px] font-medium text-[var(--audio-ink)] audio-panel-transition"
+              >
+                <RotateCcw size={13} strokeWidth={1.6} />
+                <span>Retry</span>
+              </button>
+            )}
+            {needsKey && onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--audio-ink)] text-[var(--audio-surface)] hover:opacity-85 text-[12px] font-medium audio-panel-transition"
+              >
+                <span>Open Settings</span>
+              </button>
+            )}
+          </div>
         </div>
       </article>
     );
@@ -192,16 +210,35 @@ export function AnswerEntry({
     }
   }
 
+  const isLive = response.origin === 'openai';
+
   return (
     <article
       data-testid="assistant-answer"
+      data-response-origin={isLive ? 'openai' : 'sample'}
       className={isLast ? 'pb-6' : 'pb-10 border-b border-[var(--audio-border)]/75'}
     >
       <div className="max-w-[64ch]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--audio-ink-muted)] mb-3.5">
-          <span className="font-medium text-[var(--audio-accent)]">Summary</span>
-          <span aria-hidden="true">·</span>
-          <span>{response.note}</span>
+          {isLive ? (
+            <>
+              <span className="font-medium text-[var(--audio-accent)]">Live response</span>
+              <span aria-hidden="true">·</span>
+              <span>OpenAI</span>
+              {response.model && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="audio-mono text-[11px]">{response.model}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="font-medium text-[var(--audio-ink-secondary)]">Summary</span>
+              <span aria-hidden="true">·</span>
+              <span>{response.note}</span>
+            </>
+          )}
         </div>
 
         <h2
@@ -222,7 +259,13 @@ export function AnswerEntry({
             aria-expanded={isExpanded}
             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-[var(--audio-border)] bg-[var(--audio-surface-elevated)] hover:border-[var(--audio-accent)] text-[12.5px] font-medium text-[var(--audio-ink)] audio-panel-transition whitespace-nowrap shrink-0"
           >
-            <span>{isExpanded ? 'Collapse full response' : 'Read full response'}</span>
+            <span>
+              {isExpanded
+                ? 'Collapse full response'
+                : isLive
+                  ? 'Read complete response'
+                  : 'Read full response'}
+            </span>
             {isExpanded ? (
               <ChevronUp size={14} strokeWidth={1.6} className="text-[var(--audio-accent)]" />
             ) : (
@@ -231,9 +274,11 @@ export function AnswerEntry({
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline text-[11.5px] text-[var(--audio-ink-muted)] mr-1 whitespace-nowrap">
-              {response.fullSections.length} sections
-            </span>
+            {!isLive && (
+              <span className="hidden sm:inline text-[11.5px] text-[var(--audio-ink-muted)] mr-1 whitespace-nowrap">
+                {response.fullSections.length} sections
+              </span>
+            )}
 
             <button
               type="button"
@@ -271,19 +316,30 @@ export function AnswerEntry({
         </div>
 
         {isExpanded && (
-          <div className="mt-7 space-y-7 pt-1">
-            {response.fullSections.map((section, idx) => (
-              <section key={section.heading ?? `section-${idx}`} className="space-y-2">
-                {section.heading && (
-                  <h3 className="audio-serif text-[22px] font-medium text-[var(--audio-ink)] leading-snug">
-                    {section.heading}
-                  </h3>
-                )}
-                <p className={`text-[var(--audio-ink-secondary)] ${bodySize}`}>
-                  {section.body}
+          <div className="mt-7 space-y-6 pt-1">
+            {isLive && response.rawText ? (
+              <div className="space-y-4">
+                <p className="text-[11.5px] text-[var(--audio-ink-muted)]">
+                  Original complete response
                 </p>
-              </section>
-            ))}
+                <div className={`text-[var(--audio-ink-secondary)] whitespace-pre-wrap ${bodySize}`}>
+                  {response.rawText}
+                </div>
+              </div>
+            ) : (
+              response.fullSections.map((section, idx) => (
+                <section key={section.heading ?? `section-${idx}`} className="space-y-2">
+                  {section.heading && (
+                    <h3 className="audio-serif text-[22px] font-medium text-[var(--audio-ink)] leading-snug">
+                      {section.heading}
+                    </h3>
+                  )}
+                  <p className={`text-[var(--audio-ink-secondary)] ${bodySize}`}>
+                    {section.body}
+                  </p>
+                </section>
+              ))
+            )}
           </div>
         )}
       </div>

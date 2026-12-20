@@ -19,6 +19,7 @@ interface ComposerProps {
   disabled?: boolean;
   placeholder?: string;
   showProviderSelector?: boolean;
+  openAIConfigured?: boolean;
   providerClassName?: string;
   providerDirection?: 'up' | 'down';
   autoFocus?: boolean;
@@ -39,6 +40,7 @@ export function Composer({
   disabled = false,
   placeholder = 'Ask anything with quiet focus…',
   showProviderSelector = true,
+  openAIConfigured = false,
   providerClassName = '',
   providerDirection = 'up',
   autoFocus = false,
@@ -184,6 +186,7 @@ export function Composer({
               <ProviderSelector
                 value={providerId}
                 onChange={onProviderChange}
+                openAIConfigured={openAIConfigured}
                 direction={providerDirection}
                 align="left"
               />

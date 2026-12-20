@@ -20,7 +20,13 @@ import {
 import {
   DEFAULT_PROVIDER_ID,
   INITIAL_CONVERSATIONS,
+  OpenAIClientError,
+  fetchOpenAIStatus,
   sampleAdapter,
+  sendOpenAIConversation,
+  type ChatMessage,
+  type ConversationTurnInput,
+  type OpenAIProviderStatus,
   type ProviderId,
 } from './services/ai';
 import {
@@ -44,6 +50,15 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   autoSpeech: false,
   readingSpeed: '1.0×',
   defaultProviderId: DEFAULT_PROVIDER_ID,
+};
+
+const DEFAULT_OPENAI_STATUS: OpenAIProviderStatus = {
+  providerId: 'openai',
+  configured: false,
+  source: 'none',
+  maskedHint: null,
+  model: 'gpt-4o-mini',
+  validatedAt: null,
 };
 
 function sanitizeSpeed(value: unknown): PlaybackSpeed {
@@ -117,6 +132,33 @@ function loadInitialSavedIds(): string[] {
   }
 }
 
+function buildConversationContext(
+  messages: readonly ChatMessage[],
+  includeUpToMessageId?: string
+): ConversationTurnInput[] {
+  const turns: ConversationTurnInput[] = [];
+  for (const msg of messages) {
+    if (includeUpToMessageId && msg.id === includeUpToMessageId) {
+      break;
+    }
+    if (msg.status === 'loading' || msg.status === 'error') {
+      continue;
+    }
+    if (msg.role === 'user' && msg.text.trim()) {
+      turns.push({ role: 'user', content: msg.text.trim() });
+    } else if (msg.role === 'assistant') {
+      const content =
+        msg.response?.rawText?.trim() ||
+        [msg.response?.headline, msg.response?.summary].filter(Boolean).join('\n\n') ||
+        msg.text.trim();
+      if (content) {
+        turns.push({ role: 'assistant', content });
+      }
+    }
+  }
+  return turns;
+}
+
 let messageSequence = 1;
 function nextId(prefix: string): string {
   messageSequence += 1;
@@ -126,7 +168,10 @@ function nextId(prefix: string): string {
 export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(loadInitialPreferences);
   const [viewMode, setViewMode] = useState<AssistantViewMode>('compact');
-  const [providerId, setProviderId] = useState<ProviderId>(() => loadInitialPreferences().defaultProviderId);
+  const [providerId, setProviderId] = useState<ProviderId>(
+    () => loadInitialPreferences().defaultProviderId
+  );
+  const [openAIStatus, setOpenAIStatus] = useState<OpenAIProviderStatus>(DEFAULT_OPENAI_STATUS);
   const [inputValue, setInputValue] = useState('');
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>(loadInitialConversations);
@@ -141,9 +186,27 @@ export default function App() {
   const [pendingCount, setPendingCount] = useState(0);
 
   const pendingTimersRef = useRef<number[]>([]);
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
 
   const compactDrag = useDraggableCompactPanel(viewMode === 'compact');
   const minimizedDrag = useDraggableMinimizedBar();
+
+  useEffect(() => {
+    let active = true;
+    fetchOpenAIStatus()
+      .then((status) => {
+        if (active) {
+          setOpenAIStatus(status);
+        }
+      })
+      .catch(() => {
+        // Leave default unconfigured status cleanly if server status route is unreachable.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -193,7 +256,7 @@ export default function App() {
     }
   }, []);
 
-  const scheduleSampleResolution = useCallback(
+  const resolveSampleResponse = useCallback(
     (options: {
       conversationId: string;
       assistantMessageId: string;
@@ -215,7 +278,7 @@ export default function App() {
           });
           const readyMessage = createSampleAssistantMessage(
             assistantMessageId,
-            payload,
+            { ...payload, origin: 'sample' },
             requestProviderId,
             resolvedAt
           );
@@ -235,6 +298,7 @@ export default function App() {
               createdAt: resolvedAt,
               isSample: true,
               status: 'error',
+              errorCode: 'SERVER_ERROR',
               errorMessage:
                 'The local demonstration adapter encountered an unexpected error. Please retry.',
             })
@@ -245,6 +309,62 @@ export default function App() {
       }, 480);
 
       pendingTimersRef.current.push(timerId);
+    },
+    [preferences.defaultAnswerView]
+  );
+
+  const resolveOpenAIResponse = useCallback(
+    async (options: {
+      conversationId: string;
+      assistantMessageId: string;
+      contextTurns: ConversationTurnInput[];
+    }) => {
+      const { conversationId, assistantMessageId, contextTurns } = options;
+      setPendingCount((prev) => prev + 1);
+
+      try {
+        const payload = await sendOpenAIConversation(contextTurns);
+        const resolvedAt = new Date().toISOString();
+        const readyMessage: ChatMessage = {
+          id: assistantMessageId,
+          role: 'assistant',
+          text: payload.headline,
+          providerId: 'openai',
+          createdAt: resolvedAt,
+          isSample: false,
+          status: 'ready',
+          response: { ...payload, origin: 'openai' },
+        };
+        setConversations((prev) =>
+          replaceAssistantMessage(prev, conversationId, assistantMessageId, readyMessage)
+        );
+        if (preferences.defaultAnswerView === 'full') {
+          setExpandedMessageIds((prev) => ({ ...prev, [assistantMessageId]: true }));
+        }
+      } catch (error) {
+        const resolvedAt = new Date().toISOString();
+        const message =
+          error instanceof OpenAIClientError
+            ? error.message
+            : 'An unexpected error occurred while contacting OpenAI. Please retry.';
+        const code = error instanceof OpenAIClientError ? error.code : 'SERVER_ERROR';
+
+        setConversations((prev) =>
+          replaceAssistantMessage(prev, conversationId, assistantMessageId, {
+            id: assistantMessageId,
+            role: 'assistant',
+            text: message,
+            providerId: 'openai',
+            createdAt: resolvedAt,
+            isSample: false,
+            status: 'error',
+            errorCode: code,
+            errorMessage: message,
+          })
+        );
+      } finally {
+        setPendingCount((prev) => Math.max(0, prev - 1));
+      }
     },
     [preferences.defaultAnswerView]
   );
@@ -266,6 +386,17 @@ export default function App() {
       const newConvId = nextId('conv');
       const resolvedConversationId = targetConversationId ?? newConvId;
 
+      const existingConversation = targetConversationId
+        ? conversationsRef.current.find((item) => item.id === targetConversationId) ?? null
+        : null;
+      const priorTurns = existingConversation
+        ? buildConversationContext(existingConversation.messages)
+        : [];
+      const contextTurns: ConversationTurnInput[] = [
+        ...priorTurns,
+        { role: 'user', content: prompt },
+      ];
+
       const userMessage = createUserMessage(
         nextId('user'),
         prompt,
@@ -274,11 +405,18 @@ export default function App() {
         attachments
       );
       const loadingAssistantId = nextId('asst');
-      const loadingAssistant = createLoadingAssistantMessage(
-        loadingAssistantId,
-        providerId,
-        timestamp
-      );
+      const loadingAssistant: ChatMessage =
+        providerId === 'openai'
+          ? {
+              id: loadingAssistantId,
+              role: 'assistant',
+              text: 'Waiting for OpenAI response…',
+              providerId: 'openai',
+              createdAt: timestamp,
+              isSample: false,
+              status: 'loading',
+            }
+          : createLoadingAssistantMessage(loadingAssistantId, providerId, timestamp);
 
       setConversations((prev) => {
         const result = appendExchangeToConversations(prev, {
@@ -298,19 +436,33 @@ export default function App() {
       setNotice(null);
       setViewMode('expanded');
 
-      scheduleSampleResolution({
-        conversationId: resolvedConversationId,
-        assistantMessageId: loadingAssistantId,
-        prompt,
-        requestProviderId: providerId,
-      });
+      if (providerId === 'openai') {
+        void resolveOpenAIResponse({
+          conversationId: resolvedConversationId,
+          assistantMessageId: loadingAssistantId,
+          contextTurns,
+        });
+      } else {
+        resolveSampleResponse({
+          conversationId: resolvedConversationId,
+          assistantMessageId: loadingAssistantId,
+          prompt,
+          requestProviderId: providerId,
+        });
+      }
     },
-    [activeConversationId, attachments, providerId, scheduleSampleResolution]
+    [
+      activeConversationId,
+      attachments,
+      providerId,
+      resolveOpenAIResponse,
+      resolveSampleResponse,
+    ]
   );
 
   const handleRetryMessage = useCallback(
     (assistantMessageId: string) => {
-      const conv = conversations.find((item) =>
+      const conv = conversationsRef.current.find((item) =>
         item.messages.some((msg) => msg.id === assistantMessageId)
       );
       if (!conv) {
@@ -323,23 +475,40 @@ export default function App() {
       const retryProvider = conv.messages[assistantIndex].providerId;
       const timestamp = new Date().toISOString();
 
+      const loadingMsg: ChatMessage =
+        retryProvider === 'openai'
+          ? {
+              id: assistantMessageId,
+              role: 'assistant',
+              text: 'Waiting for OpenAI response…',
+              providerId: 'openai',
+              createdAt: timestamp,
+              isSample: false,
+              status: 'loading',
+            }
+          : createLoadingAssistantMessage(assistantMessageId, retryProvider, timestamp);
+
       setConversations((prev) =>
-        replaceAssistantMessage(
-          prev,
-          conv.id,
-          assistantMessageId,
-          createLoadingAssistantMessage(assistantMessageId, retryProvider, timestamp)
-        )
+        replaceAssistantMessage(prev, conv.id, assistantMessageId, loadingMsg)
       );
 
-      scheduleSampleResolution({
-        conversationId: conv.id,
-        assistantMessageId,
-        prompt: promptText,
-        requestProviderId: retryProvider,
-      });
+      if (retryProvider === 'openai') {
+        const contextTurns = buildConversationContext(conv.messages, assistantMessageId);
+        void resolveOpenAIResponse({
+          conversationId: conv.id,
+          assistantMessageId,
+          contextTurns: contextTurns.length > 0 ? contextTurns : [{ role: 'user', content: promptText }],
+        });
+      } else {
+        resolveSampleResponse({
+          conversationId: conv.id,
+          assistantMessageId,
+          prompt: promptText,
+          requestProviderId: retryProvider,
+        });
+      }
     },
-    [conversations, scheduleSampleResolution]
+    [resolveOpenAIResponse, resolveSampleResponse]
   );
 
   const handleFilesSelected = useCallback(
@@ -481,6 +650,7 @@ export default function App() {
           attachments={attachments}
           notice={notice}
           isLoading={isLoading}
+          openAIConfigured={openAIStatus.configured}
           onInputChange={setInputValue}
           onSubmit={handleSubmitPrompt}
           onProviderChange={setProviderId}
@@ -514,6 +684,7 @@ export default function App() {
           preferences={preferences}
           notice={notice}
           isLoading={isLoading}
+          openAIConfigured={openAIStatus.configured}
           onInputChange={setInputValue}
           onSubmit={handleSubmitPrompt}
           onProviderChange={setProviderId}
@@ -554,6 +725,8 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         preferences={preferences}
+        openAIStatus={openAIStatus}
+        onOpenAIStatusChange={setOpenAIStatus}
         onUpdatePreferences={handleUpdatePreferences}
         onResetSamples={handleResetSamples}
         onClose={() => setSettingsOpen(false)}

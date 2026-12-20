@@ -13,8 +13,8 @@ export const AI_PROVIDERS: readonly AIProvider[] = [
     id: 'openai',
     name: 'GPT',
     vendor: 'OpenAI',
-    modelLabel: 'Official API planned',
-    apiStatus: 'not_connected',
+    modelLabel: 'Official API ready',
+    apiStatus: 'configurable',
     description: 'Broad general intelligence, technical analysis, and rapid drafting.',
   },
   {

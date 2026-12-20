@@ -14,6 +14,7 @@ interface CompactAssistantProps {
   attachments: readonly AttachmentMeta[];
   notice: InlineNotice | null;
   isLoading: boolean;
+  openAIConfigured: boolean;
   onInputChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onProviderChange: (providerId: ProviderId) => void;
@@ -37,6 +38,7 @@ export function CompactAssistant({
   attachments,
   notice,
   isLoading,
+  openAIConfigured,
   onInputChange,
   onSubmit,
   onProviderChange,
@@ -128,6 +130,7 @@ export function CompactAssistant({
           onRemoveAttachment={onRemoveAttachment}
           onMicrophoneClick={onMicrophoneClick}
           onEmptySubmitAttempt={onEmptySubmitAttempt}
+          openAIConfigured={openAIConfigured}
           disabled={isLoading}
           placeholder="Ask AUDIO…"
           providerDirection="down"

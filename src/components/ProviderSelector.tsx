@@ -5,6 +5,7 @@ import { AI_PROVIDERS, getProviderById, type ProviderId } from '../services/ai';
 interface ProviderSelectorProps {
   value: ProviderId;
   onChange: (providerId: ProviderId) => void;
+  openAIConfigured?: boolean;
   direction?: 'up' | 'down';
   align?: 'left' | 'right';
 }
@@ -12,6 +13,7 @@ interface ProviderSelectorProps {
 export function ProviderSelector({
   value,
   onChange,
+  openAIConfigured = false,
   direction = 'down',
   align = 'left',
 }: ProviderSelectorProps) {
@@ -80,11 +82,18 @@ export function ProviderSelector({
         >
           <div className="px-3 py-1.5 border-b border-[var(--audio-border)]/70">
             <p className="text-[11px] font-medium text-[var(--audio-ink-muted)]">
-              Provider selection · Phase 1 preview
+              Provider selection
             </p>
           </div>
           {AI_PROVIDERS.map((provider) => {
             const isSelected = provider.id === value;
+            const statusText =
+              provider.id === 'openai'
+                ? openAIConfigured
+                  ? 'Live API connected'
+                  : 'Add API key in Settings'
+                : 'Sample responses · Not connected';
+
             return (
               <button
                 key={provider.id}
@@ -109,8 +118,14 @@ export function ProviderSelector({
                     </span>
                     <span className="text-[var(--audio-ink-muted)]">{provider.vendor}</span>
                   </div>
-                  <p className="text-[11px] text-[var(--audio-ink-muted)] mt-0.5 leading-snug">
-                    API not connected
+                  <p
+                    className={`text-[11px] mt-0.5 leading-snug ${
+                      provider.id === 'openai' && openAIConfigured
+                        ? 'text-[var(--audio-accent)] font-medium'
+                        : 'text-[var(--audio-ink-muted)]'
+                    }`}
+                  >
+                    {statusText}
                   </p>
                 </div>
                 {isSelected && (

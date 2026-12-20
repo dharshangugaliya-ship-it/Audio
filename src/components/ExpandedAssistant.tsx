@@ -28,6 +28,7 @@ interface ExpandedAssistantProps {
   preferences: UserPreferences;
   notice: InlineNotice | null;
   isLoading: boolean;
+  openAIConfigured: boolean;
   onInputChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onProviderChange: (providerId: ProviderId) => void;
@@ -60,6 +61,7 @@ export function ExpandedAssistant({
   preferences,
   notice,
   isLoading,
+  openAIConfigured,
   onInputChange,
   onSubmit,
   onProviderChange,
@@ -157,6 +159,7 @@ export function ExpandedAssistant({
             <ProviderSelector
               value={providerId}
               onChange={onProviderChange}
+              openAIConfigured={openAIConfigured}
               direction="down"
               align="right"
             />
@@ -295,6 +298,7 @@ export function ExpandedAssistant({
                       onToggleExpand={onToggleMessageExpand}
                       onToggleSave={onToggleMessageSave}
                       onRetry={onRetryMessage}
+                      onOpenSettings={onOpenSettings}
                       readingScale={preferences.readingScale}
                       isLast={index === activeConversation.messages.length - 1}
                     />
@@ -332,6 +336,7 @@ export function ExpandedAssistant({
                 onEmptySubmitAttempt={onEmptySubmitAttempt}
                 disabled={isLoading}
                 showProviderSelector={true}
+                openAIConfigured={openAIConfigured}
                 providerClassName="sm:hidden"
                 providerDirection="up"
                 placeholder="Continue the inquiry or ask something new…"

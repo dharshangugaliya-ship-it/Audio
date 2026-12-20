@@ -83,6 +83,11 @@ export function formatAnswerForClipboard(message: ChatMessage): string {
     return message.text;
   }
 
+  if (response.origin === 'openai' && response.rawText) {
+    const modelLabel = response.model ? ` · ${response.model}` : '';
+    return `${response.rawText}\n\n[OpenAI live response${modelLabel} — AUDIO]`;
+  }
+
   const lines: string[] = [
     response.headline,
     '',

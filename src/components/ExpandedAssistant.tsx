@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Minimize2, Minus, PanelLeft, Plus, Settings } from 'lucide-react';
+import { Minimize2, Minus, PanelLeft, Plus, Settings, X } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { ProviderSelector } from './ProviderSelector';
 import { HistorySidebar, type HistoryTab } from './HistorySidebar';
@@ -78,6 +78,9 @@ interface ExpandedAssistantProps {
   onToggleSpeakMessage: (message: Conversation['messages'][number], mode: SpeechReadingMode) => void;
   onEmptySubmitAttempt: () => void;
   onDismissNotice: () => void;
+  isDesktop?: boolean;
+  focusSignal?: number;
+  onCloseWindow?: () => void;
 }
 
 export function ExpandedAssistant({
@@ -127,6 +130,9 @@ export function ExpandedAssistant({
   onToggleSpeakMessage,
   onEmptySubmitAttempt,
   onDismissNotice,
+  isDesktop = false,
+  focusSignal = 0,
+  onCloseWindow,
 }: ExpandedAssistantProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -165,7 +171,11 @@ export function ExpandedAssistant({
     <main
       data-testid="expanded-assistant"
       aria-label="AUDIO expanded assistant workspace"
-      className="fixed inset-0 md:inset-5 lg:inset-7 z-20 mx-auto max-w-[1260px] flex flex-col md:rounded-xl border-0 md:border border-[var(--audio-border-strong)]/55 bg-[var(--audio-surface)] audio-window-shadow overflow-hidden"
+      className={`${
+        isDesktop
+          ? 'fixed inset-0 rounded-xl border'
+          : 'fixed inset-0 md:inset-5 lg:inset-7 mx-auto max-w-[1260px] md:rounded-xl border-0 md:border'
+      } z-20 flex flex-col border-[var(--audio-border-strong)]/55 bg-[var(--audio-surface)] audio-window-shadow overflow-hidden`}
     >
       <header className="app-drag-region flex items-center justify-between gap-3 px-3.5 sm:px-5 h-14 border-b border-[var(--audio-border)] bg-[var(--audio-surface)] shrink-0">
         <div className="app-no-drag flex items-center gap-2 min-w-0">
@@ -253,6 +263,18 @@ export function ExpandedAssistant({
             <Minimize2 size={12.5} strokeWidth={1.6} />
             <span className="hidden sm:inline">Compact</span>
           </button>
+
+          {isDesktop && onCloseWindow && (
+            <button
+              type="button"
+              onClick={onCloseWindow}
+              aria-label="Close window"
+              title="Close to tray"
+              className="w-8 h-8 rounded-md text-[var(--audio-ink-muted)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)] flex items-center justify-center audio-panel-transition"
+            >
+              <X size={15} strokeWidth={1.6} />
+            </button>
+          )}
         </div>
       </header>
 
@@ -420,6 +442,7 @@ export function ExpandedAssistant({
                 providerStatuses={providerStatuses}
                 providerClassName="sm:hidden"
                 providerDirection="up"
+                focusSignal={focusSignal}
                 placeholder="Continue the inquiry or ask something new…"
               />
             </div>

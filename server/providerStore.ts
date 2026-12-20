@@ -55,10 +55,23 @@ const PROVIDER_META: Record<ServerProviderId, ProviderConfigMeta> = {
   },
 };
 
+export interface CredentialPersistenceAdapter {
+  saveKey(providerId: ServerProviderId, apiKey: string): void;
+  deleteKey(providerId: ServerProviderId): void;
+}
+
 // Strictly isolated in-memory credential and model stores keyed by provider ID.
-// Never persisted to disk and never logged.
+// Never persisted to plaintext disk and never logged. Desktop builds may attach
+// an OS-encrypted vault (Electron safeStorage / Windows Credential Manager).
 const runtimeCredentials = new Map<ServerProviderId, RuntimeCredential>();
 const runtimeModels = new Map<ServerProviderId, string>();
+let credentialPersistence: CredentialPersistenceAdapter | null = null;
+
+export function registerCredentialPersistence(
+  adapter: CredentialPersistenceAdapter | null
+): void {
+  credentialPersistence = adapter;
+}
 
 export function maskApiKey(apiKey: string): string {
   const trimmed = apiKey.trim();
@@ -126,17 +139,36 @@ export function getActiveProviderKey(
 
 export function setRuntimeProviderKey(
   providerId: ServerProviderId,
-  apiKey: string
+  apiKey: string,
+  options?: { skipPersistence?: boolean }
 ): ProviderStatusDTO {
+  const trimmed = apiKey.trim();
   runtimeCredentials.set(providerId, {
-    apiKey: apiKey.trim(),
+    apiKey: trimmed,
     validatedAt: new Date().toISOString(),
   });
+  if (!options?.skipPersistence && credentialPersistence) {
+    try {
+      credentialPersistence.saveKey(providerId, trimmed);
+    } catch {
+      // Keep active session key working even if OS vault write fails transiently.
+    }
+  }
   return getProviderStatus(providerId);
 }
 
-export function clearRuntimeProviderKey(providerId: ServerProviderId): ProviderStatusDTO {
+export function clearRuntimeProviderKey(
+  providerId: ServerProviderId,
+  options?: { skipPersistence?: boolean }
+): ProviderStatusDTO {
   runtimeCredentials.delete(providerId);
+  if (!options?.skipPersistence && credentialPersistence) {
+    try {
+      credentialPersistence.deleteKey(providerId);
+    } catch {
+      // Ignore vault delete errors after clearing in-memory state.
+    }
+  }
   return getProviderStatus(providerId);
 }
 

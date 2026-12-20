@@ -29,6 +29,7 @@ interface ComposerProps {
   providerClassName?: string;
   providerDirection?: 'up' | 'down';
   autoFocus?: boolean;
+  focusSignal?: number;
   compact?: boolean;
 }
 
@@ -55,6 +56,7 @@ export function Composer({
   providerClassName = '',
   providerDirection = 'up',
   autoFocus = false,
+  focusSignal = 0,
   compact = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -83,6 +85,12 @@ export function Composer({
       textareaRef.current.focus();
     }
   }, [autoFocus]);
+
+  useEffect(() => {
+    if (focusSignal > 0 && textareaRef.current) {
+      textareaRef.current.focus();
+    }
+  }, [focusSignal]);
 
   useEffect(() => {
     if (isVoiceSuccess && textareaRef.current) {

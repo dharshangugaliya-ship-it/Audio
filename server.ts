@@ -1,6 +1,8 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 import fs from 'fs';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeProviderError } from './server/providerErrors.ts';
@@ -21,10 +23,36 @@ import { summarizeResponse } from './server/summarizationEngine.ts';
 import { isSummaryMode } from './server/summarizationTypes.ts';
 import { isServerProviderId, type IncomingChatMessage } from './server/types.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+function resolveCurrentDir(): string {
+  if (typeof __dirname === 'string' && __dirname.length > 0) {
+    return __dirname;
+  }
+  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) {
+    return path.dirname(fileURLToPath(import.meta.url));
+  }
+  return process.cwd();
+}
 
-const PORT = Number(process.env.PORT) || 3000;
+const currentDir = resolveCurrentDir();
+
+export interface StartAudioServerOptions {
+  port?: number;
+  host?: string;
+  isProduction?: boolean;
+  staticDir?: string;
+  restrictToLoopback?: boolean;
+  requireStaticDir?: boolean;
+}
+
+export interface RunningAudioServer {
+  app: Express;
+  server: Server;
+  port: number;
+  host: string;
+  close: () => Promise<void>;
+}
+
+const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16_000;
 const MAX_SUMMARY_SOURCE_CHARS = 32_000;
@@ -59,7 +87,43 @@ function sanitizeIncomingMessages(raw: unknown): IncomingChatMessage[] | null {
   return messages;
 }
 
-async function startServer() {
+function isLoopbackOriginOrEmpty(originHeader: string | undefined): boolean {
+  if (!originHeader) {
+    return true;
+  }
+  try {
+    const parsed = new URL(originHeader);
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) {
+    return true;
+  }
+  const normalized = hostHeader.trim().toLowerCase();
+  const hostname = normalized.startsWith('[')
+    ? normalized.slice(0, normalized.indexOf(']') + 1)
+    : normalized.split(':')[0];
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
+}
+
+export async function startAudioServer(
+  options: StartAudioServerOptions = {}
+): Promise<RunningAudioServer> {
+  const port = options.port ?? DEFAULT_PORT;
+  const host = options.host ?? '0.0.0.0';
+  const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
+  const distDir = options.staticDir ?? path.resolve(currentDir, 'dist');
+  const restrictToLoopback = options.restrictToLoopback ?? false;
+  const requireStaticDir = options.requireStaticDir ?? false;
+
+  if (isProduction && requireStaticDir && !fs.existsSync(path.join(distDir, 'index.html'))) {
+    throw new Error(`Missing production frontend assets at ${distDir}. Run npm run build first.`);
+  }
+
   initializeServerProviders();
 
   const app = express();
@@ -67,9 +131,27 @@ async function startServer() {
   app.use(express.json({ limit: '512kb' }));
 
   // Prevent API responses from being cached in browsers or intermediate proxies.
-  app.use('/api', (_req, res, next) => {
+  app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (restrictToLoopback) {
+      if (!isLoopbackHostHeader(req.headers.host) || !isLoopbackOriginOrEmpty(req.headers.origin)) {
+        res.status(403).json({
+          code: 'BAD_REQUEST',
+          message: 'Blocked cross-origin request to local AUDIO desktop backend.',
+        });
+        return;
+      }
+    }
     next();
+  });
+
+  // Lightweight readiness check used by the desktop shell before loading the UI.
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      mode: isProduction ? 'production' : 'development',
+      uptimeSeconds: Math.round(process.uptime()),
+    });
   });
 
   // Universal provider status list.
@@ -289,9 +371,6 @@ async function startServer() {
     }
   });
 
-  const isProduction = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(__dirname, 'dist');
-
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -309,13 +388,42 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    // Log startup port only — never credentials or request contents.
-    console.log(`AUDIO server listening on http://localhost:${PORT}`);
+  return new Promise<RunningAudioServer>((resolve, reject) => {
+    const server = app.listen(port, host, () => {
+      const addr = server.address() as AddressInfo | null;
+      const boundPort = addr?.port ?? port;
+      // Log startup port only — never credentials or request contents.
+      console.log(`AUDIO server listening on http://${host === '0.0.0.0' ? 'localhost' : host}:${boundPort}`);
+      resolve({
+        app,
+        server,
+        port: boundPort,
+        host,
+        close: () =>
+          new Promise<void>((closeResolve) => {
+            server.closeAllConnections?.();
+            server.close(() => closeResolve());
+          }),
+      });
+    });
+    server.on('error', reject);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start AUDIO server:', err instanceof Error ? err.message : 'Unknown error');
-  process.exit(1);
-});
+function isDirectCliExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
+  }
+  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  }
+  return false;
+}
+
+if (isDirectCliExecution()) {
+  startAudioServer().catch((err) => {
+    console.error('Failed to start AUDIO server:', err instanceof Error ? err.message : 'Unknown error');
+    process.exit(1);
+  });
+}

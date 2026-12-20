@@ -23,6 +23,13 @@ import {
   type ThemeMode,
   type UserPreferences,
 } from '../types/audio';
+import type {
+  DesktopSettings,
+  DesktopSettingsUpdateResult,
+  DesktopStatusSnapshot,
+  UpdateStatusSnapshot,
+} from '../types/desktop';
+import { DesktopSettingsSection } from './DesktopSettingsSection';
 
 interface SettingsModalProps {
   open: boolean;
@@ -35,6 +42,16 @@ interface SettingsModalProps {
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
   onResetSamples: () => void;
   onClose: () => void;
+  desktopState?: DesktopStatusSnapshot | null;
+  onUpdateDesktopSettings?: (
+    patch: Partial<DesktopSettings>
+  ) => Promise<DesktopSettingsUpdateResult | null>;
+  onQuitDesktopApp?: () => void;
+  updateStatus?: UpdateStatusSnapshot | null;
+  onCheckForUpdates?: () => void;
+  onDownloadUpdate?: () => void;
+  onInstallUpdate?: () => void;
+  onDismissUpdate?: () => void;
 }
 
 interface ProviderCredentialCardProps {
@@ -307,6 +324,14 @@ export function SettingsModal({
   onUpdatePreferences,
   onResetSamples,
   onClose,
+  desktopState = null,
+  onUpdateDesktopSettings,
+  onQuitDesktopApp,
+  updateStatus = null,
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
+  onDismissUpdate,
 }: SettingsModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -747,6 +772,20 @@ export function SettingsModal({
               </button>
             </div>
           </section>
+
+          {desktopState && onUpdateDesktopSettings && onQuitDesktopApp && (
+            <DesktopSettingsSection
+              desktopState={desktopState}
+              modalOpen={open}
+              onUpdateDesktopSettings={onUpdateDesktopSettings}
+              onQuitDesktopApp={onQuitDesktopApp}
+              updateStatus={updateStatus}
+              onCheckForUpdates={onCheckForUpdates}
+              onDownloadUpdate={onDownloadUpdate}
+              onInstallUpdate={onInstallUpdate}
+              onDismissUpdate={onDismissUpdate}
+            />
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-3 px-6 py-3.5 border-t border-[var(--audio-border)] bg-[var(--audio-surface-subtle)]/50">

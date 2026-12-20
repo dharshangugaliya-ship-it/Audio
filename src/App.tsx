@@ -4,6 +4,7 @@ import { DesktopBackdrop } from './components/DesktopBackdrop';
 import { ExpandedAssistant } from './components/ExpandedAssistant';
 import { MinimizedBar } from './components/MinimizedBar';
 import { SettingsModal } from './components/SettingsModal';
+import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import { useDraggableCompactPanel, useDraggableMinimizedBar } from './hooks/useDraggablePanel';
 import { useSpeechPlayback } from './hooks/useSpeechPlayback';
 import { useVoiceInput } from './hooks/useVoiceInput';
@@ -50,6 +51,24 @@ import {
   type SummaryMode,
 } from './services/summarization';
 import {
+  checkForDesktopUpdates,
+  closeDesktopWindow,
+  dismissDesktopUpdate,
+  downloadDesktopUpdate,
+  getDesktopState,
+  installDesktopUpdate,
+  isDesktopApp,
+  quitDesktopApp,
+  sendDesktopNotification,
+  setDesktopWindowMode,
+  subscribeDesktopFocusInput,
+  subscribeDesktopModeChanged,
+  subscribeDesktopSettingsChanged,
+  subscribeDesktopUpdateChanged,
+  subscribeDesktopVisibilityChanged,
+  updateDesktopSettings,
+} from './services/desktop/desktopClient';
+import {
   PLAYBACK_SPEED_OPTIONS,
   type AssistantViewMode,
   type AttachmentMeta,
@@ -58,6 +77,12 @@ import {
   type PlaybackSpeed,
   type UserPreferences,
 } from './types/audio';
+import type {
+  DesktopSettings,
+  DesktopSettingsUpdateResult,
+  DesktopStatusSnapshot,
+  UpdateStatusSnapshot,
+} from './types/desktop';
 
 const PREFERENCES_STORAGE_KEY = 'audio_phase2_preferences';
 const CONVERSATIONS_STORAGE_KEY = 'audio_phase2_conversations';
@@ -266,6 +291,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState<InlineNotice | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [desktopState, setDesktopState] = useState<DesktopStatusSnapshot | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusSnapshot | null>(null);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const isDesktop = isDesktopApp();
 
   const pendingTimersRef = useRef<number[]>([]);
   const conversationsRef = useRef<Conversation[]>(conversations);
@@ -274,6 +303,16 @@ export default function App() {
   activeConversationIdRef.current = activeConversationId;
   const preferencesRef = useRef<UserPreferences>(preferences);
   preferencesRef.current = preferences;
+  const desktopStateRef = useRef<DesktopStatusSnapshot | null>(desktopState);
+  desktopStateRef.current = desktopState;
+  const desktopVisibilityRef = useRef<{ isVisible: boolean; isFocused: boolean }>({
+    isVisible: true,
+    isFocused: true,
+  });
+  const desktopHydratedRef = useRef(false);
+  const ignoreNextModeSyncRef = useRef(false);
+  const viewModeRef = useRef<AssistantViewMode>(viewMode);
+  viewModeRef.current = viewMode;
   const pendingAutoReadRef = useRef<{
     conversationId: string;
     messageId: string;
@@ -312,6 +351,79 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isDesktop) {
+      return;
+    }
+    let active = true;
+    document.documentElement.classList.add('audio-desktop-transparent');
+
+    getDesktopState()
+      .then((snapshot) => {
+        if (!active || !snapshot) {
+          return;
+        }
+        setDesktopState(snapshot);
+        setUpdateStatus(snapshot.updateStatus);
+        desktopVisibilityRef.current = {
+          isVisible: snapshot.isVisible,
+          isFocused: snapshot.isFocused,
+        };
+        desktopHydratedRef.current = true;
+        if (snapshot.mode !== viewModeRef.current) {
+          ignoreNextModeSyncRef.current = true;
+          setViewMode(snapshot.mode);
+        }
+      })
+      .catch(() => {
+        desktopHydratedRef.current = true;
+      });
+
+    const unsubMode = subscribeDesktopModeChanged((mode) => {
+      if (mode !== viewModeRef.current) {
+        ignoreNextModeSyncRef.current = true;
+        setViewMode(mode);
+      }
+    });
+    const unsubFocus = subscribeDesktopFocusInput(() => {
+      setFocusSignal((prev) => prev + 1);
+    });
+    const unsubSettings = subscribeDesktopSettingsChanged((snapshot) => {
+      setDesktopState(snapshot);
+      if (snapshot.updateStatus) {
+        setUpdateStatus(snapshot.updateStatus);
+      }
+    });
+    const unsubVisibility = subscribeDesktopVisibilityChanged((visibility) => {
+      desktopVisibilityRef.current = visibility;
+    });
+    const unsubUpdate = subscribeDesktopUpdateChanged((nextStatus) => {
+      setUpdateStatus(nextStatus);
+    });
+
+    return () => {
+      active = false;
+      desktopHydratedRef.current = false;
+      document.documentElement.classList.remove('audio-desktop-transparent');
+      unsubMode();
+      unsubFocus();
+      unsubSettings();
+      unsubVisibility();
+      unsubUpdate();
+    };
+  }, [isDesktop]);
+
+  useEffect(() => {
+    if (!isDesktop || !desktopHydratedRef.current) {
+      return;
+    }
+    if (ignoreNextModeSyncRef.current) {
+      ignoreNextModeSyncRef.current = false;
+      return;
+    }
+    void setDesktopWindowMode(viewMode);
+  }, [isDesktop, viewMode]);
 
   useEffect(() => {
     return () => {
@@ -375,6 +487,77 @@ export default function App() {
     },
     []
   );
+
+  const handleUpdateDesktopSettings = useCallback(
+    async (patch: Partial<DesktopSettings>): Promise<DesktopSettingsUpdateResult | null> => {
+      const result = await updateDesktopSettings(patch);
+      if (result) {
+        setDesktopState((prev) =>
+          prev
+            ? {
+                ...prev,
+                settings: result.settings,
+                shortcutStatus: result.shortcutStatus,
+              }
+            : prev
+        );
+      }
+      return result;
+    },
+    []
+  );
+
+  const handleCloseDesktopWindow = useCallback(() => {
+    void closeDesktopWindow();
+  }, []);
+
+  const handleQuitDesktopApp = useCallback(() => {
+    void quitDesktopApp();
+  }, []);
+
+  const handleCheckForUpdates = useCallback(() => {
+    void checkForDesktopUpdates().then((result) => {
+      if (result?.status) {
+        setUpdateStatus(result.status);
+      }
+    });
+  }, []);
+
+  const handleDownloadUpdate = useCallback(() => {
+    void downloadDesktopUpdate().then((result) => {
+      if (result?.status) {
+        setUpdateStatus(result.status);
+      }
+    });
+  }, []);
+
+  const handleInstallUpdate = useCallback(() => {
+    void installDesktopUpdate().then((result) => {
+      if (result?.status) {
+        setUpdateStatus(result.status);
+      }
+    });
+  }, []);
+
+  const handleDismissUpdate = useCallback(() => {
+    void dismissDesktopUpdate().then((result) => {
+      if (result?.status) {
+        setUpdateStatus(result.status);
+      }
+    });
+  }, []);
+
+  const notifyIfBackground = useCallback((title: string, body: string) => {
+    const state = desktopStateRef.current;
+    if (!state || !state.settings.notificationsEnabled) {
+      return;
+    }
+    const visibility = desktopVisibilityRef.current;
+    if (visibility.isVisible && visibility.isFocused) {
+      return;
+    }
+    void sendDesktopNotification({ title, body });
+  }, []);
 
   const handleProviderChange = useCallback(
     (nextProviderId: ProviderId) => {
@@ -624,6 +807,10 @@ export default function App() {
               pendingAutoReadRef.current = { conversationId, messageId: assistantMessageId };
             }
           }
+          notifyIfBackground(
+            `AUDIO · ${getProviderById(requestProviderId).name}`,
+            payload.headline || 'Your response is ready.'
+          );
           // Pipeline: Original response -> Summarization engine -> Structured answer
           void runSummarizationForMessage({
             conversationId,
@@ -655,7 +842,7 @@ export default function App() {
 
       pendingTimersRef.current.push(timerId);
     },
-    [preferences.defaultAnswerView, runSummarizationForMessage]
+    [notifyIfBackground, preferences.defaultAnswerView, runSummarizationForMessage]
   );
 
   const resolveLiveResponse = useCallback(
@@ -705,6 +892,10 @@ export default function App() {
             pendingAutoReadRef.current = { conversationId, messageId: assistantMessageId };
           }
         }
+        notifyIfBackground(
+          `AUDIO · ${getProviderById(targetProviderId).name}`,
+          payload.headline || 'Your response is ready.'
+        );
         if (originalText) {
           // Shared pipeline: Provider original response -> Summarization engine -> Structured answer
           void runSummarizationForMessage({
@@ -741,7 +932,7 @@ export default function App() {
         setPendingCount((prev) => Math.max(0, prev - 1));
       }
     },
-    [preferences.defaultAnswerView, runSummarizationForMessage]
+    [notifyIfBackground, preferences.defaultAnswerView, runSummarizationForMessage]
   );
 
   const handleSubmitPrompt = useCallback(
@@ -1093,9 +1284,10 @@ export default function App() {
   return (
     <div
       data-window-mode={viewMode}
+      data-desktop={isDesktop ? 'true' : 'false'}
       className="relative min-h-screen w-full overflow-hidden overflow-x-hidden"
     >
-      <DesktopBackdrop theme={preferences.theme} />
+      <DesktopBackdrop theme={preferences.theme} isDesktop={isDesktop} />
 
       {viewMode === 'compact' && (
         <CompactAssistant
@@ -1130,6 +1322,10 @@ export default function App() {
           onEmptySubmitAttempt={handleEmptySubmitAttempt}
           onDismissNotice={handleDismissNotice}
           onDragStart={compactDrag.handleDragStart}
+          isDesktop={isDesktop}
+          alwaysOnTop={desktopState?.settings.alwaysOnTop ?? true}
+          focusSignal={focusSignal}
+          onCloseWindow={handleCloseDesktopWindow}
         />
       )}
 
@@ -1187,15 +1383,29 @@ export default function App() {
           onToggleSpeakMessage={handleToggleSpeakMessage}
           onEmptySubmitAttempt={handleEmptySubmitAttempt}
           onDismissNotice={handleDismissNotice}
+          isDesktop={isDesktop}
+          focusSignal={focusSignal}
+          onCloseWindow={handleCloseDesktopWindow}
         />
       )}
 
       {viewMode === 'minimized' && (
         <MinimizedBar
           position={minimizedDrag.position}
+          isDesktop={isDesktop}
           onRestore={() => setViewMode('compact')}
           onExpand={() => setViewMode('expanded')}
           onDragStart={minimizedDrag.handleDragStart}
+        />
+      )}
+
+      {isDesktop && updateStatus && (
+        <UpdateNoticeBanner
+          updateStatus={updateStatus}
+          hidden={settingsOpen}
+          onDownloadUpdate={handleDownloadUpdate}
+          onInstallUpdate={handleInstallUpdate}
+          onDismissUpdate={handleDismissUpdate}
         />
       )}
 
@@ -1210,6 +1420,14 @@ export default function App() {
         onUpdatePreferences={handleUpdatePreferences}
         onResetSamples={handleResetSamples}
         onClose={() => setSettingsOpen(false)}
+        desktopState={desktopState}
+        onUpdateDesktopSettings={handleUpdateDesktopSettings}
+        onQuitDesktopApp={handleQuitDesktopApp}
+        updateStatus={updateStatus}
+        onCheckForUpdates={handleCheckForUpdates}
+        onDownloadUpdate={handleDownloadUpdate}
+        onInstallUpdate={handleInstallUpdate}
+        onDismissUpdate={handleDismissUpdate}
       />
     </div>
   );

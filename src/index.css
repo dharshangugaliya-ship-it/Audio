@@ -81,6 +81,12 @@
   }
 }
 
+html.audio-desktop-transparent,
+html.audio-desktop-transparent body,
+html.audio-desktop-transparent #root {
+  background-color: transparent;
+}
+
 .audio-serif {
   font-family: var(--font-serif);
 }

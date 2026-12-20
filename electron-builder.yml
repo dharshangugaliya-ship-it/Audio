@@ -1,0 +1,61 @@
+appId: com.audio.desktop
+productName: AUDIO
+copyright: Copyright © 2026 AUDIO
+
+directories:
+  output: release
+  buildResources: electron/assets
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - '!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}'
+  - '!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}'
+  - '!src/**/*'
+  - '!server/**/*'
+  - '!electron/**/*'
+  - '!**/*.test.ts'
+  - '!**/*.map'
+  - '!**/node_modules/vite/**/*'
+  - '!**/node_modules/@vitejs/**/*'
+  - '!**/node_modules/@tailwindcss/**/*'
+
+extraResources:
+  - from: electron/assets
+    to: electron-assets
+    filter:
+      - icon.png
+      - tray.png
+      - icon.ico
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: electron/assets/icon.ico
+  artifactName: AUDIO-Setup-${version}-x64.${ext}
+  publisherName: AUDIO
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createStartMenuShortcut: true
+  createDesktopShortcut: true
+  shortcutName: AUDIO
+  deleteAppDataOnUninstall: false
+  uninstallDisplayName: AUDIO
+  installerIcon: electron/assets/icon.ico
+  uninstallerIcon: electron/assets/icon.ico
+  installerHeaderIcon: electron/assets/icon.ico
+
+publish:
+  - provider: github
+    owner: dharshangugaliya-ship-it
+    repo: Audio
+    releaseType: release

@@ -1,0 +1,140 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-soft-black: #171614;
+  --color-warm-white: #f4f1ea;
+  --color-stone-gray: #99958d;
+  --color-charcoal: #393632;
+  --color-muted-brown: #92765d;
+  --color-sand: #d7c8b5;
+}
+
+:root {
+  --audio-canvas: #e5dfd5;
+  --audio-surface: #f4f1ea;
+  --audio-surface-elevated: #f9f7f2;
+  --audio-surface-subtle: #ede8df;
+  --audio-ink: #171614;
+  --audio-ink-secondary: #393632;
+  --audio-ink-muted: #666057;
+  --audio-border: #d7c8b5;
+  --audio-border-strong: #99958d;
+  --audio-accent: #92765d;
+  --audio-accent-hover: #7a614b;
+  --audio-accent-ink: #f4f1ea;
+  --audio-focus-ring: rgba(146, 118, 93, 0.45);
+  --audio-scrim: rgba(23, 22, 20, 0.08);
+  --audio-window-shadow: 0 24px 64px -20px rgba(23, 22, 20, 0.16), 0 2px 10px -2px rgba(23, 22, 20, 0.06);
+  color-scheme: light;
+}
+
+.dark {
+  --audio-canvas: #11100e;
+  --audio-surface: #171614;
+  --audio-surface-elevated: #1e1c19;
+  --audio-surface-subtle: #24221f;
+  --audio-ink: #f4f1ea;
+  --audio-ink-secondary: #d7c8b5;
+  --audio-ink-muted: #a6a097;
+  --audio-border: #393632;
+  --audio-border-strong: #625d56;
+  --audio-accent: #b89b80;
+  --audio-accent-hover: #d7c8b5;
+  --audio-accent-ink: #171614;
+  --audio-focus-ring: rgba(215, 200, 181, 0.4);
+  --audio-scrim: rgba(0, 0, 0, 0.35);
+  --audio-window-shadow: 0 28px 72px -18px rgba(0, 0, 0, 0.6), 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--audio-canvas);
+    color: var(--audio-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+
+  button,
+  [role="button"],
+  select {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--audio-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.audio-serif {
+  font-family: var(--font-serif);
+}
+
+.audio-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-window-shadow {
+  box-shadow: var(--audio-window-shadow);
+}
+
+.audio-panel-transition {
+  transition:
+    opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
+}
+
+.app-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.audio-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.audio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.audio-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--audio-border);
+  border-radius: 3px;
+}
+
+.audio-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--audio-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audio-panel-transition,
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,563 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CompactAssistant } from './components/CompactAssistant';
+import { DesktopBackdrop } from './components/DesktopBackdrop';
+import { ExpandedAssistant } from './components/ExpandedAssistant';
+import { MinimizedBar } from './components/MinimizedBar';
+import { SettingsModal } from './components/SettingsModal';
+import { useDraggableCompactPanel, useDraggableMinimizedBar } from './hooks/useDraggablePanel';
+import {
+  sanitizeProviderId,
+  toggleSavedId,
+  validateAttachmentFiles,
+} from './lib/attachmentUtils';
+import {
+  appendExchangeToConversations,
+  createLoadingAssistantMessage,
+  createSampleAssistantMessage,
+  createUserMessage,
+  replaceAssistantMessage,
+} from './lib/conversationUtils';
+import {
+  DEFAULT_PROVIDER_ID,
+  INITIAL_CONVERSATIONS,
+  sampleAdapter,
+  type ProviderId,
+} from './services/ai';
+import {
+  PLAYBACK_SPEED_OPTIONS,
+  type AssistantViewMode,
+  type AttachmentMeta,
+  type Conversation,
+  type InlineNotice,
+  type PlaybackSpeed,
+  type UserPreferences,
+} from './types/audio';
+
+const PREFERENCES_STORAGE_KEY = 'audio_phase2_preferences';
+const CONVERSATIONS_STORAGE_KEY = 'audio_phase2_conversations';
+const SAVED_STORAGE_KEY = 'audio_phase2_saved_answers';
+
+const DEFAULT_PREFERENCES: UserPreferences = {
+  theme: 'warm',
+  readingScale: 'standard',
+  defaultAnswerView: 'summary',
+  autoSpeech: false,
+  readingSpeed: '1.0×',
+  defaultProviderId: DEFAULT_PROVIDER_ID,
+};
+
+function sanitizeSpeed(value: unknown): PlaybackSpeed {
+  return PLAYBACK_SPEED_OPTIONS.includes(value as PlaybackSpeed)
+    ? (value as PlaybackSpeed)
+    : '1.0×';
+}
+
+function loadInitialPreferences(): UserPreferences {
+  try {
+    const raw = window.localStorage.getItem(PREFERENCES_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_PREFERENCES;
+    }
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      theme: parsed.theme === 'dark' ? 'dark' : 'warm',
+      readingScale: parsed.readingScale === 'comfortable' ? 'comfortable' : 'standard',
+      defaultAnswerView: parsed.defaultAnswerView === 'full' ? 'full' : 'summary',
+      autoSpeech: Boolean(parsed.autoSpeech),
+      readingSpeed: sanitizeSpeed(parsed.readingSpeed),
+      defaultProviderId: sanitizeProviderId(parsed.defaultProviderId, DEFAULT_PROVIDER_ID),
+    };
+  } catch {
+    return DEFAULT_PREFERENCES;
+  }
+}
+
+function cloneInitialConversations(): Conversation[] {
+  return INITIAL_CONVERSATIONS.map((seed) => ({
+    id: seed.id,
+    title: seed.title,
+    providerId: seed.providerId,
+    updatedAt: seed.updatedAt,
+    messages: seed.messages.map((msg) => ({ ...msg, status: 'ready' as const })),
+  }));
+}
+
+function loadInitialConversations(): Conversation[] {
+  try {
+    const raw = window.localStorage.getItem(CONVERSATIONS_STORAGE_KEY);
+    if (!raw) {
+      return cloneInitialConversations();
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return cloneInitialConversations();
+    }
+    return (parsed as Conversation[]).map((conv) => ({
+      ...conv,
+      providerId: sanitizeProviderId(conv.providerId, DEFAULT_PROVIDER_ID),
+      messages: Array.isArray(conv.messages)
+        ? conv.messages.filter((msg) => msg.status !== 'loading')
+        : [],
+    }));
+  } catch {
+    return cloneInitialConversations();
+  }
+}
+
+function loadInitialSavedIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+let messageSequence = 1;
+function nextId(prefix: string): string {
+  messageSequence += 1;
+  return `${prefix}-${Date.now()}-${messageSequence}`;
+}
+
+export default function App() {
+  const [preferences, setPreferences] = useState<UserPreferences>(loadInitialPreferences);
+  const [viewMode, setViewMode] = useState<AssistantViewMode>('compact');
+  const [providerId, setProviderId] = useState<ProviderId>(() => loadInitialPreferences().defaultProviderId);
+  const [inputValue, setInputValue] = useState('');
+  const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>(loadInitialConversations);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
+    const initial = loadInitialConversations();
+    return initial[0]?.id ?? null;
+  });
+  const [expandedMessageIds, setExpandedMessageIds] = useState<Record<string, boolean>>({});
+  const [savedMessageIds, setSavedMessageIds] = useState<string[]>(loadInitialSavedIds);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [notice, setNotice] = useState<InlineNotice | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+
+  const pendingTimersRef = useRef<number[]>([]);
+
+  const compactDrag = useDraggableCompactPanel(viewMode === 'compact');
+  const minimizedDrag = useDraggableMinimizedBar();
+
+  useEffect(() => {
+    return () => {
+      pendingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      pendingTimersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', preferences.theme === 'dark');
+    try {
+      window.localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+  }, [preferences]);
+
+  useEffect(() => {
+    try {
+      const serializable = conversations.map((conv) => ({
+        ...conv,
+        messages: conv.messages.filter((msg) => msg.status !== 'loading'),
+      }));
+      window.localStorage.setItem(CONVERSATIONS_STORAGE_KEY, JSON.stringify(serializable));
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+  }, [conversations]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(savedMessageIds));
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+  }, [savedMessageIds]);
+
+  const activeConversation =
+    conversations.find((item) => item.id === activeConversationId) ?? null;
+
+  const isLoading = pendingCount > 0;
+
+  const handleUpdatePreferences = useCallback((patch: Partial<UserPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+    if (patch.defaultProviderId) {
+      setProviderId(patch.defaultProviderId);
+    }
+  }, []);
+
+  const scheduleSampleResolution = useCallback(
+    (options: {
+      conversationId: string;
+      assistantMessageId: string;
+      prompt: string;
+      requestProviderId: ProviderId;
+    }) => {
+      const { conversationId, assistantMessageId, prompt, requestProviderId } = options;
+      setPendingCount((prev) => prev + 1);
+
+      const timerId = window.setTimeout(() => {
+        pendingTimersRef.current = pendingTimersRef.current.filter((id) => id !== timerId);
+        const resolvedAt = new Date().toISOString();
+
+        try {
+          const payload = sampleAdapter.generateResponse({
+            prompt,
+            providerId: requestProviderId,
+            conversationId,
+          });
+          const readyMessage = createSampleAssistantMessage(
+            assistantMessageId,
+            payload,
+            requestProviderId,
+            resolvedAt
+          );
+          setConversations((prev) =>
+            replaceAssistantMessage(prev, conversationId, assistantMessageId, readyMessage)
+          );
+          if (preferences.defaultAnswerView === 'full') {
+            setExpandedMessageIds((prev) => ({ ...prev, [assistantMessageId]: true }));
+          }
+        } catch {
+          setConversations((prev) =>
+            replaceAssistantMessage(prev, conversationId, assistantMessageId, {
+              id: assistantMessageId,
+              role: 'assistant',
+              text: 'Unable to prepare sample response.',
+              providerId: requestProviderId,
+              createdAt: resolvedAt,
+              isSample: true,
+              status: 'error',
+              errorMessage:
+                'The local demonstration adapter encountered an unexpected error. Please retry.',
+            })
+          );
+        } finally {
+          setPendingCount((prev) => Math.max(0, prev - 1));
+        }
+      }, 480);
+
+      pendingTimersRef.current.push(timerId);
+    },
+    [preferences.defaultAnswerView]
+  );
+
+  const handleSubmitPrompt = useCallback(
+    (rawPrompt: string) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt) {
+        setNotice({
+          kind: 'validation',
+          title: 'Enter a question first',
+          detail: 'Blank inquiries cannot be submitted.',
+        });
+        return;
+      }
+
+      const timestamp = new Date().toISOString();
+      const targetConversationId = activeConversationId;
+      const newConvId = nextId('conv');
+      const resolvedConversationId = targetConversationId ?? newConvId;
+
+      const userMessage = createUserMessage(
+        nextId('user'),
+        prompt,
+        providerId,
+        timestamp,
+        attachments
+      );
+      const loadingAssistantId = nextId('asst');
+      const loadingAssistant = createLoadingAssistantMessage(
+        loadingAssistantId,
+        providerId,
+        timestamp
+      );
+
+      setConversations((prev) => {
+        const result = appendExchangeToConversations(prev, {
+          activeConversationId: targetConversationId,
+          newConversationId: newConvId,
+          userMessage,
+          assistantMessage: loadingAssistant,
+          providerId,
+          timestamp,
+        });
+        setActiveConversationId(result.activeId);
+        return result.conversations;
+      });
+
+      setInputValue('');
+      setAttachments([]);
+      setNotice(null);
+      setViewMode('expanded');
+
+      scheduleSampleResolution({
+        conversationId: resolvedConversationId,
+        assistantMessageId: loadingAssistantId,
+        prompt,
+        requestProviderId: providerId,
+      });
+    },
+    [activeConversationId, attachments, providerId, scheduleSampleResolution]
+  );
+
+  const handleRetryMessage = useCallback(
+    (assistantMessageId: string) => {
+      const conv = conversations.find((item) =>
+        item.messages.some((msg) => msg.id === assistantMessageId)
+      );
+      if (!conv) {
+        return;
+      }
+      const assistantIndex = conv.messages.findIndex((msg) => msg.id === assistantMessageId);
+      const previousUserMessage =
+        assistantIndex > 0 ? conv.messages[assistantIndex - 1] : null;
+      const promptText = previousUserMessage?.role === 'user' ? previousUserMessage.text : conv.title;
+      const retryProvider = conv.messages[assistantIndex].providerId;
+      const timestamp = new Date().toISOString();
+
+      setConversations((prev) =>
+        replaceAssistantMessage(
+          prev,
+          conv.id,
+          assistantMessageId,
+          createLoadingAssistantMessage(assistantMessageId, retryProvider, timestamp)
+        )
+      );
+
+      scheduleSampleResolution({
+        conversationId: conv.id,
+        assistantMessageId,
+        prompt: promptText,
+        requestProviderId: retryProvider,
+      });
+    },
+    [conversations, scheduleSampleResolution]
+  );
+
+  const handleFilesSelected = useCallback(
+    (fileList: FileList) => {
+      const files = Array.from(fileList).map((file) => ({
+        name: file.name,
+        size: file.size,
+        type: file.type,
+      }));
+      const result = validateAttachmentFiles(files, attachments, (index, name) =>
+        nextId(`att-${index}-${name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}`)
+      );
+
+      if (result.accepted.length > 0) {
+        setAttachments((prev) => [...prev, ...result.accepted]);
+      }
+
+      if (result.rejectedNames.length > 0) {
+        setNotice({
+          kind: 'attachment',
+          title: 'Unsupported file type',
+          detail: `Only PDF and text files (.pdf, .txt, .md) are accepted. Skipped: ${result.rejectedNames.join(', ')}.`,
+        });
+      } else if (result.oversizedNames.length > 0) {
+        setNotice({
+          kind: 'attachment',
+          title: 'File too large',
+          detail: `Preview limit is 20 MB per file. Skipped: ${result.oversizedNames.join(', ')}.`,
+        });
+      } else if (result.accepted.length > 0) {
+        setNotice({
+          kind: 'attachment',
+          title: 'Attachment ready',
+          detail: 'File names are shown for preview only; document analysis is not connected yet.',
+        });
+      }
+    },
+    [attachments]
+  );
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const handleToggleMessageExpand = useCallback((messageId: string) => {
+    setExpandedMessageIds((prev) => ({
+      ...prev,
+      [messageId]: !prev[messageId],
+    }));
+  }, []);
+
+  const handleToggleMessageSave = useCallback((messageId: string) => {
+    setSavedMessageIds((prev) => toggleSavedId(prev, messageId));
+  }, []);
+
+  const handleNewConversation = useCallback(() => {
+    setActiveConversationId(null);
+    setInputValue('');
+    setAttachments([]);
+    setNotice(null);
+  }, []);
+
+  const handleSelectConversation = useCallback((id: string) => {
+    setActiveConversationId(id);
+    setNotice(null);
+  }, []);
+
+  const handleDeleteConversation = useCallback((id: string) => {
+    setConversations((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) {
+        const removedIds = new Set(target.messages.map((msg) => msg.id));
+        setSavedMessageIds((saved) => saved.filter((savedId) => !removedIds.has(savedId)));
+      }
+      const next = prev.filter((item) => item.id !== id);
+      setActiveConversationId((currentActive) =>
+        currentActive === id ? (next[0]?.id ?? null) : currentActive
+      );
+      return next;
+    });
+  }, []);
+
+  const handleResetSamples = useCallback(() => {
+    pendingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    pendingTimersRef.current = [];
+    setPendingCount(0);
+
+    const fresh = cloneInitialConversations();
+    setConversations(fresh);
+    setActiveConversationId(fresh[0]?.id ?? null);
+    setExpandedMessageIds({});
+    setSavedMessageIds([]);
+    setAttachments([]);
+    setNotice(null);
+  }, []);
+
+  const handleEmptySubmitAttempt = useCallback(() => {
+    setNotice({
+      kind: 'validation',
+      title: 'Enter a question first',
+      detail: 'Blank inquiries cannot be submitted.',
+    });
+  }, []);
+
+  const handleMicrophoneClick = useCallback(() => {
+    setNotice({
+      kind: 'microphone',
+      title: 'Voice input unavailable',
+      detail: 'Microphone capture and speech engines are not connected in this version.',
+    });
+  }, []);
+
+  const handleAudioPlaybackClick = useCallback(() => {
+    setNotice({
+      kind: 'audio',
+      title: 'Audio playback unavailable',
+      detail: 'No speech synthesis engine is connected; controls preview layout and speed preference only.',
+    });
+  }, []);
+
+  const handleDismissNotice = useCallback(() => {
+    setNotice(null);
+  }, []);
+
+  return (
+    <div
+      data-window-mode={viewMode}
+      className="relative min-h-screen w-full overflow-hidden overflow-x-hidden"
+    >
+      <DesktopBackdrop theme={preferences.theme} />
+
+      {viewMode === 'compact' && (
+        <CompactAssistant
+          panelRef={compactDrag.panelRef}
+          width={compactDrag.panelWidth}
+          position={compactDrag.position}
+          inputValue={inputValue}
+          providerId={providerId}
+          attachments={attachments}
+          notice={notice}
+          isLoading={isLoading}
+          onInputChange={setInputValue}
+          onSubmit={handleSubmitPrompt}
+          onProviderChange={setProviderId}
+          onFilesSelected={handleFilesSelected}
+          onRemoveAttachment={handleRemoveAttachment}
+          onExpand={() => {
+            setNotice(null);
+            setViewMode('expanded');
+          }}
+          onMinimize={() => {
+            setNotice(null);
+            setViewMode('minimized');
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onMicrophoneClick={handleMicrophoneClick}
+          onEmptySubmitAttempt={handleEmptySubmitAttempt}
+          onDismissNotice={handleDismissNotice}
+          onDragStart={compactDrag.handleDragStart}
+        />
+      )}
+
+      {viewMode === 'expanded' && (
+        <ExpandedAssistant
+          conversations={conversations}
+          activeConversation={activeConversation}
+          providerId={providerId}
+          inputValue={inputValue}
+          attachments={attachments}
+          expandedMessageIds={expandedMessageIds}
+          savedMessageIds={savedMessageIds}
+          preferences={preferences}
+          notice={notice}
+          isLoading={isLoading}
+          onInputChange={setInputValue}
+          onSubmit={handleSubmitPrompt}
+          onProviderChange={setProviderId}
+          onFilesSelected={handleFilesSelected}
+          onRemoveAttachment={handleRemoveAttachment}
+          onSelectConversation={handleSelectConversation}
+          onNewConversation={handleNewConversation}
+          onDeleteConversation={handleDeleteConversation}
+          onToggleMessageExpand={handleToggleMessageExpand}
+          onToggleMessageSave={handleToggleMessageSave}
+          onRetryMessage={handleRetryMessage}
+          onReadingSpeedChange={(speed) => handleUpdatePreferences({ readingSpeed: speed })}
+          onCollapse={() => {
+            setNotice(null);
+            setViewMode('compact');
+          }}
+          onMinimize={() => {
+            setNotice(null);
+            setViewMode('minimized');
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onMicrophoneClick={handleMicrophoneClick}
+          onEmptySubmitAttempt={handleEmptySubmitAttempt}
+          onAudioPlaybackClick={handleAudioPlaybackClick}
+          onDismissNotice={handleDismissNotice}
+        />
+      )}
+
+      {viewMode === 'minimized' && (
+        <MinimizedBar
+          position={minimizedDrag.position}
+          onRestore={() => setViewMode('compact')}
+          onExpand={() => setViewMode('expanded')}
+          onDragStart={minimizedDrag.handleDragStart}
+        />
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        preferences={preferences}
+        onUpdatePreferences={handleUpdatePreferences}
+        onResetSamples={handleResetSamples}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </div>
+  );
+}

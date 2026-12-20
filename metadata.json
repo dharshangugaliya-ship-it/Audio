@@ -1,0 +1,6 @@
+{
+  "name": "AUDIO",
+  "description": "Intelligence, without the noise. A minimalist editorial desktop AI assistant visual prototype.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

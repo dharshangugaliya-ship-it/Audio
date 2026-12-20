@@ -69,6 +69,29 @@ jobs:
       - name: Build web, icons, and Electron bundles
         run: npm run electron:build
 
+      - name: Ensure GitHub release and tag exist
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $tag = "v$($pkg.version)"
+          $prevEAP = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEAP
+          if ($exists) {
+            Write-Host "Release $tag already exists."
+          } else {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AUDIO $tag" --generate-notes
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to create GitHub release $tag."
+            }
+            Write-Host "Created GitHub release and tag $tag."
+          }
+
       - name: Package and publish Windows x64 NSIS release
         if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
         env:

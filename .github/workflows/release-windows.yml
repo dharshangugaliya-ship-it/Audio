@@ -87,3 +87,36 @@ jobs:
             release/*.exe
             release/*.blockmap
             release/latest.yml
+
+      - name: Write release download links to job summary
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $tag = "v$version"
+          $releaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          $installerName = "AUDIO-Setup-$version-x64.exe"
+          $downloadUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$installerName"
+          @(
+            "## AUDIO $tag Windows Release"
+            ""
+            "- **Direct installer download:** [$installerName]($downloadUrl)"
+            "- **GitHub Release page:** [$releaseUrl]($releaseUrl)"
+            "- **Update metadata:** ``latest.yml`` and ``$installerName.blockmap`` are attached to the release."
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Write artifact instructions to job summary
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.publish != true }}
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $version = $pkg.version
+          @(
+            "## AUDIO v$version Test Build Complete"
+            ""
+            "This run did **not** publish a GitHub Release because **publish** was unchecked."
+            ""
+            "- Download the installer from the **Artifacts** section at the bottom of this workflow run page (``audio-windows-x64-installer``)."
+            "- To create a public GitHub Release with a direct download link, re-run **Run workflow** with **publish** checked, or push tag ``v$version``."
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

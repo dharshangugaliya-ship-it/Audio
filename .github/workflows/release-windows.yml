@@ -10,10 +10,10 @@ on:
         description: 'Publish to GitHub Releases for the version in package.json'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-windows-${{ github.ref }}
@@ -22,6 +22,8 @@ concurrency:
 jobs:
   build-and-publish-windows:
     name: Build & Publish Windows x64 (NSIS)
+    permissions:
+      contents: write
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ github.ref_name }}
@@ -107,6 +109,41 @@ jobs:
             "- **Update metadata:** ``latest.yml`` and ``$installerName.blockmap`` are attached to the release."
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      - name: Generate GitHub Pages release metadata
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $tag = "v$version"
+          $installerName = "AUDIO-Setup-$version-x64.exe"
+          $installerFile = Get-Item -Path "release\$installerName" -ErrorAction Stop
+          $releaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          $downloadUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$installerName"
+          New-Item -ItemType Directory -Force -Path release-meta | Out-Null
+          $metadata = [ordered]@{
+            tag_name     = $tag
+            html_url     = $releaseUrl
+            published_at = (Get-Date).ToUniversalTime().ToString("o")
+            body         = "Windows x64 desktop release of AUDIO $tag with automatic updates via GitHub Releases."
+            assets       = @(
+              [ordered]@{
+                name                 = $installerName
+                size                 = $installerFile.Length
+                browser_download_url = $downloadUrl
+              }
+            )
+          }
+          $metadata | ConvertTo-Json -Depth 4 | Out-File -FilePath "release-meta\release.json" -Encoding utf8
+
+      - name: Upload release metadata for GitHub Pages
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-meta
+          if-no-files-found: error
+          path: release-meta/release.json
+
       - name: Write artifact instructions to job summary
         if: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.publish != true }}
         shell: pwsh
@@ -121,3 +158,37 @@ jobs:
             "- Download the installer from the **Artifacts** section at the bottom of this workflow run page (``audio-windows-x64-installer``)."
             "- To create a public GitHub Release with a direct download link, re-run **Run workflow** with **publish** checked, or push tag ``v$version``."
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  deploy-pages:
+    name: Update GitHub Pages download site
+    needs: build-and-publish-windows
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: release-meta
+          path: pages
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

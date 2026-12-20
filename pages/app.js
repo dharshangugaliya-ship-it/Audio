@@ -78,8 +78,87 @@
     statusNote.hidden = !message;
   }
 
-  async function loadLatestRelease() {
+  function applyReleaseData(release) {
+    const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
+    const installer = findWindowsInstaller(release.assets);
+
+    if (
+      releasePageLink &&
+      typeof release.html_url === 'string' &&
+      release.html_url.startsWith(ALLOWED_RELEASE_PREFIX)
+    ) {
+      releasePageLink.href = release.html_url;
+    }
+
+    if (!installer) {
+      if (downloadBtn) {
+        downloadBtn.href =
+          typeof release.html_url === 'string' && release.html_url.startsWith(ALLOWED_RELEASE_PREFIX)
+            ? release.html_url
+            : RELEASES_PAGE;
+      }
+      if (releaseMeta) {
+        releaseMeta.textContent = tag ? `${tag} · Installer upload pending` : 'Installer upload pending';
+      }
+      setStatusNote('Check the Releases page for available installer assets.');
+      return;
+    }
+
+    if (downloadBtn) {
+      downloadBtn.href = installer.browser_download_url;
+    }
+    if (downloadLabel) {
+      downloadLabel.textContent = tag
+        ? `Download for Windows (${tag})`
+        : 'Download for Windows';
+    }
+
+    const metaParts = [tag || 'Latest'];
+    const sizeLabel = formatSize(installer.size);
+    if (sizeLabel) {
+      metaParts.push(sizeLabel);
+    }
+    const dateLabel = formatDate(release.published_at);
+    if (dateLabel) {
+      metaParts.push(dateLabel);
+    }
+    if (releaseMeta) {
+      releaseMeta.textContent = metaParts.join(' · ');
+    }
+
+    const plainNotes = sanitizePlainText(release.body);
+    if (plainNotes && notesBlock && notesTitle && notesBody) {
+      notesTitle.textContent = tag ? `${tag} release notes` : 'Release notes';
+      notesBody.textContent = plainNotes;
+      notesBlock.hidden = false;
+    }
+
     const wantsAutoDownload = new URLSearchParams(window.location.search).get('download') === '1';
+    if (wantsAutoDownload) {
+      setStatusNote(`Starting download of ${installer.name}…`);
+      window.location.assign(installer.browser_download_url);
+    }
+  }
+
+  async function tryLoadBundledMetadata() {
+    try {
+      const response = await fetch('./release.json', { cache: 'no-store' });
+      if (!response.ok) {
+        return null;
+      }
+      const data = await response.json();
+      return data && typeof data === 'object' ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadLatestRelease() {
+    const bundled = await tryLoadBundledMetadata();
+    if (bundled && findWindowsInstaller(bundled.assets)) {
+      applyReleaseData(bundled);
+      return;
+    }
 
     try {
       const response = await fetch(LATEST_RELEASE_API, {
@@ -91,7 +170,7 @@
           releaseMeta.textContent = 'No published Windows release yet';
         }
         setStatusNote(
-          'Publish your first release by pushing a v0.1.0 tag (or running the Release Windows Installer workflow with publish checked).'
+          'Run the Release Windows Installer workflow once (publish is checked by default) to enable one-click downloads here.'
         );
         return;
       }
@@ -101,64 +180,7 @@
       }
 
       const release = await response.json();
-      const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
-      const installer = findWindowsInstaller(release.assets);
-
-      if (
-        releasePageLink &&
-        typeof release.html_url === 'string' &&
-        release.html_url.startsWith(ALLOWED_RELEASE_PREFIX)
-      ) {
-        releasePageLink.href = release.html_url;
-      }
-
-      if (!installer) {
-        if (downloadBtn) {
-          downloadBtn.href =
-            typeof release.html_url === 'string' && release.html_url.startsWith(ALLOWED_RELEASE_PREFIX)
-              ? release.html_url
-              : RELEASES_PAGE;
-        }
-        if (releaseMeta) {
-          releaseMeta.textContent = tag ? `${tag} · Installer upload pending` : 'Installer upload pending';
-        }
-        setStatusNote('Check the Releases page for available installer assets.');
-        return;
-      }
-
-      if (downloadBtn) {
-        downloadBtn.href = installer.browser_download_url;
-      }
-      if (downloadLabel) {
-        downloadLabel.textContent = tag
-          ? `Download for Windows (${tag})`
-          : 'Download for Windows';
-      }
-
-      const metaParts = [tag || 'Latest'];
-      const sizeLabel = formatSize(installer.size);
-      if (sizeLabel) {
-        metaParts.push(sizeLabel);
-      }
-      const dateLabel = formatDate(release.published_at);
-      if (dateLabel) {
-        metaParts.push(dateLabel);
-      }
-      if (releaseMeta) {
-        releaseMeta.textContent = metaParts.join(' · ');
-      }
-
-      const plainNotes = sanitizePlainText(release.body);
-      if (plainNotes && notesBlock && notesTitle && notesBody) {
-        notesTitle.textContent = tag ? `${tag} release notes` : 'Release notes';
-        notesBody.textContent = plainNotes;
-        notesBlock.hidden = false;
-      }
-
-      if (wantsAutoDownload) {
-        setStatusNote(`Starting download of ${installer.name}…`);
-        window.location.assign(installer.browser_download_url);
-      }
+      applyReleaseData(release);
     } catch {
       if (releaseMeta) {
         releaseMeta.textContent = 'Windows 10 / 11 (x64) · Latest GitHub Release';

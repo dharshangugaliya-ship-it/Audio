@@ -2,12 +2,22 @@ export { AI_PROVIDERS, DEFAULT_PROVIDER_ID, getProviderById } from './providerRe
 export { INITIAL_CONVERSATIONS, STARTER_PROMPTS } from './sampleResponses';
 export { sampleAdapter, matchSamplePayload } from './sampleAdapter';
 export {
+  ProviderClientError,
+  fetchAllProviderStatuses,
+  fetchProviderStatus,
+  removeProviderKey,
+  saveAndValidateProviderKey,
+  sendProviderConversation,
+  updateProviderModel,
+} from './providerClient';
+export {
   fetchOpenAIStatus,
   removeOpenAIKey,
   saveAndValidateOpenAIKey,
   sendOpenAIConversation,
   OpenAIClientError,
 } from './openaiClient';
+export { isLiveProviderId } from './types';
 export type {
   AIAdapter,
   AIProvider,
@@ -15,7 +25,10 @@ export type {
   AssistantResponsePayload,
   ChatMessage,
   ConversationTurnInput,
+  LiveProviderId,
   OpenAIProviderStatus,
   ProviderId,
+  ProviderStatusDTO,
+  ResponseOrigin,
   SampleConversationSeed,
 } from './types';

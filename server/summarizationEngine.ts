@@ -1,9 +1,18 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import OpenAI from 'openai';
 import { generateLocalStructuredSummary } from './localSummarizer.ts';
-import { getActiveOpenAIKey, getConfiguredOpenAIModel } from './providerStore.ts';
+import { XAI_API_BASE_URL } from './providers/xaiAdapter.ts';
+import { getActiveProviderKey, getConfiguredProviderModel } from './providerStore.ts';
 import { countWords, parseModelStructuredSummary } from './summarizationParser.ts';
-import type { StructuredSummary, SummarizeInput, SummaryMode } from './summarizationTypes.ts';
+import type {
+  StructuredSummary,
+  SummarizeInput,
+  SummaryEngineId,
+  SummaryMode,
+} from './summarizationTypes.ts';
+import type { ServerProviderId } from './types.ts';
 
 const SHORT_RESPONSE_WORD_THRESHOLD = 45;
 const MAX_CACHE_ENTRIES = 128;
@@ -48,7 +57,7 @@ function buildCacheKey(input: {
   question?: string;
   originalResponse: string;
   mode: SummaryMode;
-  engine: 'openai' | 'local';
+  engine: SummaryEngineId;
   model: string;
 }): string {
   return crypto
@@ -75,25 +84,143 @@ function storeInCache(key: string, summary: StructuredSummary): void {
   summaryCache.set(key, summary);
 }
 
+function selectSummarizationEngine(input: SummarizeInput, wordCount: number): {
+  engine: SummaryEngineId;
+  apiKey: string | null;
+  model: string;
+} {
+  if (input.forceEngine === 'local' || input.responseOrigin === 'sample') {
+    return { engine: 'local', apiKey: null, model: 'local-extractive' };
+  }
+
+  if (
+    input.forceEngine !== 'openai' &&
+    input.forceEngine !== 'anthropic' &&
+    input.forceEngine !== 'xai' &&
+    input.forceEngine !== 'google' &&
+    input.mode === 'short' &&
+    wordCount <= SHORT_RESPONSE_WORD_THRESHOLD
+  ) {
+    return { engine: 'local', apiKey: null, model: 'local-extractive' };
+  }
+
+  const candidateOrder: ServerProviderId[] =
+    input.forceEngine === 'anthropic'
+      ? ['anthropic']
+      : input.forceEngine === 'openai'
+        ? ['openai']
+        : input.forceEngine === 'xai'
+          ? ['xai']
+          : input.forceEngine === 'google'
+            ? ['google']
+            : input.responseOrigin === 'anthropic'
+              ? ['anthropic', 'google', 'openai', 'xai']
+              : input.responseOrigin === 'xai'
+                ? ['xai', 'google', 'openai', 'anthropic']
+                : input.responseOrigin === 'google'
+                  ? ['google', 'openai', 'anthropic', 'xai']
+                  : ['openai', 'google', 'anthropic', 'xai'];
+
+  for (const candidate of candidateOrder) {
+    const active = getActiveProviderKey(candidate);
+    if (active.apiKey) {
+      return {
+        engine: candidate,
+        apiKey: active.apiKey,
+        model: getConfiguredProviderModel(candidate),
+      };
+    }
+  }
+
+  return { engine: 'local', apiKey: null, model: 'local-extractive' };
+}
+
+async function runModelSummarization(options: {
+  engine: ServerProviderId;
+  apiKey: string;
+  model: string;
+  userPrompt: string;
+}): Promise<{ rawJson: string; resolvedModel: string }> {
+  if (options.engine === 'anthropic') {
+    const client = new Anthropic({
+      apiKey: options.apiKey,
+      timeout: 30_000,
+      maxRetries: 1,
+    });
+    const response = await client.messages.create({
+      model: options.model,
+      max_tokens: 1500,
+      system: BASE_SUMMARIZER_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: options.userPrompt }],
+    });
+    const textParts: string[] = [];
+    for (const block of response.content) {
+      if (block.type === 'text' && block.text) {
+        textParts.push(block.text);
+      }
+    }
+    return {
+      rawJson: textParts.join('\n').trim(),
+      resolvedModel: response.model || options.model,
+    };
+  }
+
+  if (options.engine === 'google') {
+    const client = new GoogleGenAI({
+      apiKey: options.apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    const interaction = await client.interactions.create({
+      model: options.model,
+      input: options.userPrompt,
+      system_instruction: BASE_SUMMARIZER_SYSTEM_PROMPT,
+      response_format: { type: 'text', mime_type: 'application/json' },
+      store: false,
+    });
+    return {
+      rawJson: interaction.output_text?.trim() ?? '',
+      resolvedModel: options.model,
+    };
+  }
+
+  const client = new OpenAI({
+    apiKey: options.apiKey,
+    ...(options.engine === 'xai' ? { baseURL: XAI_API_BASE_URL } : {}),
+    timeout: 30_000,
+    maxRetries: 1,
+  });
+
+  const completion = await client.chat.completions.create({
+    model: options.model,
+    temperature: 0.2,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: BASE_SUMMARIZER_SYSTEM_PROMPT },
+      { role: 'user', content: options.userPrompt },
+    ],
+  });
+
+  return {
+    rawJson: completion.choices[0]?.message?.content?.trim() ?? '',
+    resolvedModel: completion.model || options.model,
+  };
+}
+
 export async function summarizeResponse(input: SummarizeInput): Promise<StructuredSummary> {
   const original = input.originalResponse.trim();
   const wordCount = countWords(original);
-  const { apiKey } = getActiveOpenAIKey();
-  const model = getConfiguredOpenAIModel();
+  const selected = selectSummarizationEngine(input, wordCount);
 
-  const shouldUseLocal =
-    input.forceEngine === 'local' ||
-    input.responseOrigin === 'sample' ||
-    !apiKey ||
-    (input.forceEngine !== 'openai' && input.mode === 'short' && wordCount <= SHORT_RESPONSE_WORD_THRESHOLD);
-
-  const selectedEngine: 'openai' | 'local' = shouldUseLocal ? 'local' : 'openai';
   const cacheKey = buildCacheKey({
     question: input.question,
     originalResponse: original,
     mode: input.mode,
-    engine: selectedEngine,
-    model: selectedEngine === 'openai' ? model : 'local-extractive',
+    engine: selected.engine,
+    model: selected.model,
   });
 
   const cached = summaryCache.get(cacheKey);
@@ -101,7 +228,7 @@ export async function summarizeResponse(input: SummarizeInput): Promise<Structur
     return cached;
   }
 
-  if (selectedEngine === 'local') {
+  if (selected.engine === 'local' || !selected.apiKey) {
     const localSummary = generateLocalStructuredSummary({
       question: input.question,
       originalResponse: original,
@@ -112,12 +239,6 @@ export async function summarizeResponse(input: SummarizeInput): Promise<Structur
     return localSummary;
   }
 
-  const client = new OpenAI({
-    apiKey: apiKey!,
-    timeout: 30_000,
-    maxRetries: 1,
-  });
-
   const userPromptParts: string[] = [
     `Summary mode: ${input.mode}`,
     `Mode instructions: ${MODE_INSTRUCTIONS[input.mode]}`,
@@ -125,19 +246,17 @@ export async function summarizeResponse(input: SummarizeInput): Promise<Structur
   if (input.question && input.question.trim()) {
     userPromptParts.push(`User question:\n${input.question.trim().slice(0, 2000)}`);
   }
-  userPromptParts.push(`Original response (source of truth — preserve verbatim facts, formulas, numbers, and uncertainty):\n${original}`);
+  userPromptParts.push(
+    `Original response (source of truth — preserve verbatim facts, formulas, numbers, and uncertainty):\n${original}`
+  );
 
-  const completion = await client.chat.completions.create({
-    model,
-    temperature: 0.2,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: BASE_SUMMARIZER_SYSTEM_PROMPT },
-      { role: 'user', content: userPromptParts.join('\n\n') },
-    ],
+  const { rawJson, resolvedModel } = await runModelSummarization({
+    engine: selected.engine,
+    apiKey: selected.apiKey,
+    model: selected.model,
+    userPrompt: userPromptParts.join('\n\n'),
   });
 
-  const rawJson = completion.choices[0]?.message?.content?.trim() ?? '';
   if (!rawJson) {
     const emptyError = new Error('Empty summarization output');
     (emptyError as Error & { code?: string }).code = 'empty_response';
@@ -148,16 +267,16 @@ export async function summarizeResponse(input: SummarizeInput): Promise<Structur
     rawJson,
     mode: input.mode,
     originalResponse: original,
-    model: completion.model || model,
+    model: resolvedModel,
+    engine: selected.engine,
   });
 
   if (!parsed) {
-    // Graceful structural fallback using exact local extraction if model JSON was malformed.
     const fallbackSummary = generateLocalStructuredSummary({
       question: input.question,
       originalResponse: original,
       mode: input.mode,
-      responseOrigin: 'openai',
+      responseOrigin: input.responseOrigin,
     });
     storeInCache(cacheKey, fallbackSummary);
     return fallbackSummary;

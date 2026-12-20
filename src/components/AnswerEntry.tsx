@@ -6,7 +6,10 @@ import {
   ChevronUp,
   Copy,
   FileText,
+  Pause,
   RotateCcw,
+  Square,
+  Volume2,
 } from 'lucide-react';
 import { formatAnswerForClipboard, formatFileSize } from '../lib/attachmentUtils';
 import {
@@ -15,8 +18,9 @@ import {
   getActiveSummary,
   getOriginalResponseText,
 } from '../lib/summaryUtils';
-import { getProviderById, type ChatMessage } from '../services/ai';
+import { getProviderById, isLiveProviderId, type ChatMessage } from '../services/ai';
 import type { SummaryMode } from '../services/summarization';
+import type { SpeechPlaybackState, SpeechReadingMode } from '../services/voice';
 import type { ReadingScale } from '../types/audio';
 import { StructuredSummaryView } from './StructuredSummaryView';
 import { SummaryControlsBar } from './SummaryControlsBar';
@@ -28,6 +32,9 @@ interface AnswerEntryProps {
   isOriginalSaved?: boolean;
   summarizingMode?: SummaryMode | null;
   summaryError?: { mode: SummaryMode; message: string } | null;
+  playbackState?: SpeechPlaybackState;
+  onToggleSpeakMessage?: (message: ChatMessage, mode: SpeechReadingMode) => void;
+  onStopSpeaking?: () => void;
   onToggleExpand: (messageId: string) => void;
   onToggleSave: (messageId: string) => void;
   onToggleSaveOriginal?: (messageId: string) => void;
@@ -71,6 +78,9 @@ export function AnswerEntry({
   isOriginalSaved = false,
   summarizingMode = null,
   summaryError = null,
+  playbackState,
+  onToggleSpeakMessage,
+  onStopSpeaking,
   onToggleExpand,
   onToggleSave,
   onToggleSaveOriginal,
@@ -156,7 +166,7 @@ export function AnswerEntry({
   }
 
   if (message.status === 'loading') {
-    const isLiveOpenAI = message.providerId === 'openai' && !message.isSample;
+    const isLiveRequest = isLiveProviderId(message.providerId) && !message.isSample;
     return (
       <article
         data-testid="assistant-loading"
@@ -167,10 +177,14 @@ export function AnswerEntry({
         <div className="max-w-[64ch] space-y-4">
           <div className="flex items-center gap-2 text-[11.5px] text-[var(--audio-ink-muted)]">
             <span className="font-medium text-[var(--audio-accent)]">
-              {isLiveOpenAI ? 'Thinking' : 'Preparing'}
+              {isLiveRequest ? 'Thinking' : 'Preparing'}
             </span>
             <span aria-hidden="true">·</span>
-            <span>{isLiveOpenAI ? 'Waiting for OpenAI response' : 'Demonstration response'}</span>
+            <span>
+              {isLiveRequest
+                ? `Waiting for ${provider.vendor} response`
+                : 'Demonstration response'}
+            </span>
           </div>
           <div className="space-y-2.5 pt-1">
             <div className="h-6 w-3/4 rounded bg-[var(--audio-surface-subtle)] animate-pulse" />
@@ -231,16 +245,29 @@ export function AnswerEntry({
     return null;
   }
 
-  const isLive = response.origin === 'openai';
+  const isLive = isLiveProviderId(response.origin);
+  const liveVendorLabel = isLiveProviderId(response.origin)
+    ? getProviderById(response.origin).vendor
+    : '';
+  const responseOriginTag = isLiveProviderId(response.origin) ? response.origin : 'sample';
   const activeSummary = getActiveSummary(response);
   const originalText = getOriginalResponseText(response);
   const originalWordCount = originalText
     ? originalText.trim().split(/\s+/).filter(Boolean).length
     : 0;
+  const isSpeakingThis =
+    playbackState?.messageId === message.id && playbackState.status === 'speaking';
+  const isPausedThis =
+    playbackState?.messageId === message.id && playbackState.status === 'paused';
+  const isSummarySpeaking = isSpeakingThis && playbackState?.readingMode === 'summary';
+  const isSummaryPaused = isPausedThis && playbackState?.readingMode === 'summary';
+  const isFullSpeaking = isSpeakingThis && playbackState?.readingMode === 'full';
+  const isFullPaused = isPausedThis && playbackState?.readingMode === 'full';
+  const speechSupported = playbackState?.isSupported ?? false;
 
   async function handleCopySummary() {
     const text = activeSummary
-      ? formatStructuredSummaryForClipboard(activeSummary, isLive ? 'openai' : 'sample')
+      ? formatStructuredSummaryForClipboard(activeSummary, responseOriginTag)
       : formatAnswerForClipboard(message);
     const ok = await writeTextToClipboard(text);
     if (ok) {
@@ -258,7 +285,7 @@ export function AnswerEntry({
   return (
     <article
       data-testid="assistant-answer"
-      data-response-origin={isLive ? 'openai' : 'sample'}
+      data-response-origin={responseOriginTag}
       className={isLast ? 'pb-6' : 'pb-10 border-b border-[var(--audio-border)]/75'}
     >
       <div className="max-w-[64ch]">
@@ -267,7 +294,7 @@ export function AnswerEntry({
             <>
               <span className="font-medium text-[var(--audio-accent)]">Live response</span>
               <span aria-hidden="true">·</span>
-              <span>OpenAI</span>
+              <span>{liveVendorLabel}</span>
               {response.model && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -278,9 +305,9 @@ export function AnswerEntry({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
-                    {activeSummary.engine === 'openai'
-                      ? 'Structured summary'
-                      : 'Extractive summary'}
+                    {activeSummary.engine === 'local'
+                      ? 'Extractive summary'
+                      : 'Structured summary'}
                   </span>
                 </>
               )}
@@ -290,6 +317,27 @@ export function AnswerEntry({
               <span className="font-medium text-[var(--audio-ink-secondary)]">Summary</span>
               <span aria-hidden="true">·</span>
               <span>{activeSummary ? activeSummary.note : response.note}</span>
+            </>
+          )}
+          {(isSpeakingThis || isPausedThis) && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                data-testid="answer-speaking-indicator"
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--audio-accent)]"
+              >
+                {isSpeakingThis && (
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--audio-accent)]"
+                  />
+                )}
+                <span>
+                  {isSpeakingThis
+                    ? `Speaking ${playbackState?.readingMode === 'full' ? 'full' : 'summary'}`
+                    : 'Paused'}
+                </span>
+              </span>
             </>
           )}
         </div>
@@ -374,7 +422,51 @@ export function AnswerEntry({
             )}
           </button>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleSpeakMessage && (
+              <button
+                type="button"
+                data-testid="answer-listen-summary"
+                disabled={!speechSupported}
+                onClick={() => onToggleSpeakMessage(message, 'summary')}
+                aria-pressed={isSummarySpeaking || isSummaryPaused}
+                aria-label={
+                  isSummarySpeaking
+                    ? 'Pause reading summary'
+                    : isSummaryPaused
+                      ? 'Resume reading summary'
+                      : 'Listen to summary'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] audio-panel-transition whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isSummarySpeaking || isSummaryPaused
+                    ? 'text-[var(--audio-accent)] bg-[var(--audio-surface-subtle)] font-medium'
+                    : 'text-[var(--audio-ink-secondary)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)]'
+                }`}
+              >
+                {isSummarySpeaking ? (
+                  <Pause size={13} strokeWidth={1.7} />
+                ) : (
+                  <Volume2 size={13} strokeWidth={1.6} />
+                )}
+                <span>
+                  {isSummarySpeaking ? 'Pause' : isSummaryPaused ? 'Resume' : 'Listen'}
+                </span>
+              </button>
+            )}
+
+            {(isSpeakingThis || isPausedThis) && onStopSpeaking && (
+              <button
+                type="button"
+                data-testid="answer-stop-speaking"
+                onClick={onStopSpeaking}
+                aria-label="Stop reading aloud"
+                title="Stop"
+                className="p-1.5 rounded-md text-[var(--audio-ink-secondary)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)] audio-panel-transition shrink-0"
+              >
+                <Square size={11.5} strokeWidth={1.7} />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleCopySummary}
@@ -429,6 +521,37 @@ export function AnswerEntry({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {onToggleSpeakMessage && (
+                  <button
+                    type="button"
+                    data-testid="answer-listen-full"
+                    disabled={!speechSupported}
+                    onClick={() => onToggleSpeakMessage(message, 'full')}
+                    aria-pressed={isFullSpeaking || isFullPaused}
+                    aria-label={
+                      isFullSpeaking
+                        ? 'Pause reading original response'
+                        : isFullPaused
+                          ? 'Resume reading original response'
+                          : 'Read original response aloud'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11.5px] audio-panel-transition whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isFullSpeaking || isFullPaused
+                        ? 'text-[var(--audio-accent)] bg-[var(--audio-surface-subtle)] font-medium'
+                        : 'text-[var(--audio-ink-muted)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)]'
+                    }`}
+                  >
+                    {isFullSpeaking ? (
+                      <Pause size={12} strokeWidth={1.7} />
+                    ) : (
+                      <Volume2 size={12} strokeWidth={1.6} />
+                    )}
+                    <span>
+                      {isFullSpeaking ? 'Pause' : isFullPaused ? 'Resume' : 'Read aloud'}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleCopyOriginal}

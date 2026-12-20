@@ -1,14 +1,64 @@
-import type { ProviderStatusDTO } from './types.ts';
+import { SERVER_PROVIDER_IDS, type ProviderStatusDTO, type ServerProviderId } from './types.ts';
 
 interface RuntimeCredential {
   apiKey: string;
   validatedAt: string;
 }
 
-const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+interface ProviderConfigMeta {
+  displayName: string;
+  vendor: string;
+  envKeyName: string;
+  envModelName: string;
+  defaultModel: string;
+  availableModels: readonly string[];
+}
 
-// Strictly in-memory runtime credential store. Never persisted to disk or logged.
-let runtimeOpenAICredential: RuntimeCredential | null = null;
+const PROVIDER_META: Record<ServerProviderId, ProviderConfigMeta> = {
+  openai: {
+    displayName: 'GPT',
+    vendor: 'OpenAI',
+    envKeyName: 'OPENAI_API_KEY',
+    envModelName: 'OPENAI_MODEL',
+    defaultModel: 'gpt-4o-mini',
+    availableModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+  },
+  anthropic: {
+    displayName: 'Claude',
+    vendor: 'Anthropic',
+    envKeyName: 'ANTHROPIC_API_KEY',
+    envModelName: 'ANTHROPIC_MODEL',
+    defaultModel: 'claude-sonnet-5-5',
+    availableModels: ['claude-sonnet-5-5', 'claude-opus-5', 'claude-haiku-4-5'],
+  },
+  xai: {
+    displayName: 'Grok',
+    vendor: 'xAI',
+    envKeyName: 'XAI_API_KEY',
+    envModelName: 'XAI_MODEL',
+    defaultModel: 'grok-4.7',
+    availableModels: [
+      'grok-4.7',
+      'grok-4.6',
+      'grok-4.3',
+      'grok-4.1-fast',
+      'grok-3-mini-latest',
+    ],
+  },
+  google: {
+    displayName: 'Gemini',
+    vendor: 'Google',
+    envKeyName: 'GEMINI_API_KEY',
+    envModelName: 'GEMINI_MODEL',
+    defaultModel: 'gemini-helium',
+    availableModels: ['gemini-helium', 'gemini-3.5-flash-lite'],
+  },
+};
+
+// Strictly isolated in-memory credential and model stores keyed by provider ID.
+// Never persisted to disk and never logged.
+const runtimeCredentials = new Map<ServerProviderId, RuntimeCredential>();
+const runtimeModels = new Map<ServerProviderId, string>();
 
 export function maskApiKey(apiKey: string): string {
   const trimmed = apiKey.trim();
@@ -18,66 +68,147 @@ export function maskApiKey(apiKey: string): string {
   return `••••${trimmed.slice(-4)}`;
 }
 
-export function getConfiguredOpenAIModel(): string {
-  const envModel = process.env.OPENAI_MODEL?.trim();
-  return envModel && envModel.length > 0 ? envModel : DEFAULT_OPENAI_MODEL;
+export function getProviderVendorLabel(providerId: ServerProviderId): string {
+  return PROVIDER_META[providerId].vendor;
 }
 
-export function getActiveOpenAIKey(): { apiKey: string | null; source: 'env' | 'runtime' | 'none' } {
-  if (runtimeOpenAICredential?.apiKey) {
-    return { apiKey: runtimeOpenAICredential.apiKey, source: 'runtime' };
+export function getAvailableProviderModels(providerId: ServerProviderId): string[] {
+  const meta = PROVIDER_META[providerId];
+  const models = [...meta.availableModels];
+  const envModel = process.env[meta.envModelName]?.trim();
+  if (envModel && envModel.length > 0 && !models.includes(envModel)) {
+    models.unshift(envModel);
   }
-  const envKey = process.env.OPENAI_API_KEY?.trim();
+  return models;
+}
+
+export function getConfiguredProviderModel(providerId: ServerProviderId): string {
+  const override = runtimeModels.get(providerId);
+  if (override) {
+    return override;
+  }
+  const meta = PROVIDER_META[providerId];
+  const envModel = process.env[meta.envModelName]?.trim();
+  return envModel && envModel.length > 0 ? envModel : meta.defaultModel;
+}
+
+export function setRuntimeProviderModel(
+  providerId: ServerProviderId,
+  model: string
+): ProviderStatusDTO | null {
+  const trimmed = model.trim();
+  const allowed = getAvailableProviderModels(providerId);
+  if (!trimmed || !allowed.includes(trimmed)) {
+    return null;
+  }
+  runtimeModels.set(providerId, trimmed);
+  return getProviderStatus(providerId);
+}
+
+export function clearRuntimeProviderModel(providerId: ServerProviderId): ProviderStatusDTO {
+  runtimeModels.delete(providerId);
+  return getProviderStatus(providerId);
+}
+
+export function getActiveProviderKey(
+  providerId: ServerProviderId
+): { apiKey: string | null; source: 'env' | 'runtime' | 'none' } {
+  const runtime = runtimeCredentials.get(providerId);
+  if (runtime?.apiKey) {
+    return { apiKey: runtime.apiKey, source: 'runtime' };
+  }
+  const envKey = process.env[PROVIDER_META[providerId].envKeyName]?.trim();
   if (envKey && envKey.length > 0) {
     return { apiKey: envKey, source: 'env' };
   }
   return { apiKey: null, source: 'none' };
 }
 
-export function setRuntimeOpenAIKey(apiKey: string): ProviderStatusDTO {
-  runtimeOpenAICredential = {
+export function setRuntimeProviderKey(
+  providerId: ServerProviderId,
+  apiKey: string
+): ProviderStatusDTO {
+  runtimeCredentials.set(providerId, {
     apiKey: apiKey.trim(),
     validatedAt: new Date().toISOString(),
-  };
-  return getOpenAIStatus();
+  });
+  return getProviderStatus(providerId);
 }
 
-export function clearRuntimeOpenAIKey(): ProviderStatusDTO {
-  runtimeOpenAICredential = null;
-  return getOpenAIStatus();
+export function clearRuntimeProviderKey(providerId: ServerProviderId): ProviderStatusDTO {
+  runtimeCredentials.delete(providerId);
+  return getProviderStatus(providerId);
 }
 
-export function getOpenAIStatus(): ProviderStatusDTO {
-  const model = getConfiguredOpenAIModel();
-  if (runtimeOpenAICredential?.apiKey) {
+export function getProviderStatus(providerId: ServerProviderId): ProviderStatusDTO {
+  const meta = PROVIDER_META[providerId];
+  const model = getConfiguredProviderModel(providerId);
+  const availableModels = getAvailableProviderModels(providerId);
+  const runtime = runtimeCredentials.get(providerId);
+
+  if (runtime?.apiKey) {
     return {
-      providerId: 'openai',
+      providerId,
+      displayName: meta.displayName,
+      vendor: meta.vendor,
       configured: true,
       source: 'runtime',
-      maskedHint: maskApiKey(runtimeOpenAICredential.apiKey),
+      maskedHint: maskApiKey(runtime.apiKey),
       model,
-      validatedAt: runtimeOpenAICredential.validatedAt,
+      availableModels,
+      validatedAt: runtime.validatedAt,
     };
   }
 
-  const envKey = process.env.OPENAI_API_KEY?.trim();
+  const envKey = process.env[meta.envKeyName]?.trim();
   if (envKey && envKey.length > 0) {
     return {
-      providerId: 'openai',
+      providerId,
+      displayName: meta.displayName,
+      vendor: meta.vendor,
       configured: true,
       source: 'env',
       maskedHint: maskApiKey(envKey),
       model,
+      availableModels,
       validatedAt: null,
     };
   }
 
   return {
-    providerId: 'openai',
+    providerId,
+    displayName: meta.displayName,
+    vendor: meta.vendor,
     configured: false,
     source: 'none',
     maskedHint: null,
     model,
+    availableModels,
     validatedAt: null,
   };
+}
+
+export function getAllProviderStatuses(): ProviderStatusDTO[] {
+  return SERVER_PROVIDER_IDS.map((id) => getProviderStatus(id));
+}
+
+// Backward-compatible OpenAI-specific aliases delegating to the isolated universal store.
+export function getConfiguredOpenAIModel(): string {
+  return getConfiguredProviderModel('openai');
+}
+
+export function getActiveOpenAIKey() {
+  return getActiveProviderKey('openai');
+}
+
+export function setRuntimeOpenAIKey(apiKey: string): ProviderStatusDTO {
+  return setRuntimeProviderKey('openai', apiKey);
+}
+
+export function clearRuntimeOpenAIKey(): ProviderStatusDTO {
+  return clearRuntimeProviderKey('openai');
+}
+
+export function getOpenAIStatus(): ProviderStatusDTO {
+  return getProviderStatus('openai');
 }

@@ -1,4 +1,4 @@
-import type { LiveResponsePayload } from './types.ts';
+import type { LiveResponsePayload, ServerProviderId } from './types.ts';
 
 function splitParagraphs(text: string): string[] {
   return text
@@ -31,15 +31,26 @@ export function estimateReadingDurationSeconds(text: string): number {
 }
 
 /**
- * Preserves the exact original complete OpenAI response (`rawText`) without
- * running a second summarization API call, while deriving a clean summary-first
- * preview for AUDIO's editorial layout.
+ * Preserves the exact original complete AI response (`rawText`) verbatim for
+ * any connected live provider while deriving a clean summary-first preview.
  */
 export function buildLiveResponsePayload(options: {
   id: string;
   model: string;
   rawText: string;
+  origin?: ServerProviderId;
+  vendorLabel?: string;
 }): LiveResponsePayload {
+  const origin: ServerProviderId = options.origin ?? 'openai';
+  const vendorLabel =
+    options.vendorLabel ??
+    (origin === 'anthropic'
+      ? 'Anthropic'
+      : origin === 'xai'
+        ? 'xAI'
+        : origin === 'google'
+          ? 'Google'
+          : 'OpenAI');
   const original = options.rawText.trim();
   const paragraphs = splitParagraphs(original);
 
@@ -97,7 +108,7 @@ export function buildLiveResponsePayload(options: {
     summary,
     fullSections: fullSections.length > 0 ? fullSections : [{ body: original }],
     audioDurationSeconds: estimateReadingDurationSeconds(original),
-    note: `OpenAI · ${options.model} · Live response`,
-    origin: 'openai',
+    note: `${vendorLabel} · ${options.model} · Live response`,
+    origin,
   };
 }

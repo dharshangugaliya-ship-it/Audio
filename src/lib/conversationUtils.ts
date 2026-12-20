@@ -149,11 +149,10 @@ export function appendExchangeToConversations(
 
   if (activeConversationId) {
     const existingIndex = conversations.findIndex((c) => c.id === activeConversationId);
-    if (existingIndex !== -1) {
+    if (existingIndex !== -1 && conversations[existingIndex].providerId === providerId) {
       const existing = conversations[existingIndex];
       const updated: Conversation = {
         ...existing,
-        providerId,
         updatedAt: timestamp,
         messages: [...existing.messages, userMessage, assistantMessage],
       };
@@ -177,6 +176,16 @@ export function appendExchangeToConversations(
     conversations: [created, ...conversations],
     activeId: created.id,
   };
+}
+
+export function shouldStartNewConversationForProvider(
+  conversation: Conversation | null,
+  selectedProviderId: ProviderId
+): boolean {
+  if (!conversation || conversation.messages.length === 0) {
+    return false;
+  }
+  return conversation.providerId !== selectedProviderId;
 }
 
 export function getLatestAssistantMessage(conversation: Conversation | null): ChatMessage | null {

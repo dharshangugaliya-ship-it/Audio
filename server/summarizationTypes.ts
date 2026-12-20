@@ -1,3 +1,5 @@
+import type { ServerProviderId } from './types.ts';
+
 export type SummaryMode = 'short' | 'detailed' | 'simplify' | 'examples' | 'takeaways';
 
 export const SUMMARY_MODES: readonly SummaryMode[] = [
@@ -7,6 +9,9 @@ export const SUMMARY_MODES: readonly SummaryMode[] = [
   'examples',
   'takeaways',
 ];
+
+export type SummaryEngineId = ServerProviderId | 'local';
+export type ResponseOriginId = ServerProviderId | 'sample';
 
 export interface SummaryExample {
   label: string;
@@ -22,7 +27,7 @@ export interface StructuredSummary {
   examples?: SummaryExample[];
   takeaway?: string;
   uncertaintyNote?: string;
-  engine: 'openai' | 'local';
+  engine: SummaryEngineId;
   model?: string;
   generatedAt: string;
   estimatedDurationSeconds: number;
@@ -34,8 +39,8 @@ export interface SummarizeInput {
   question?: string;
   originalResponse: string;
   mode: SummaryMode;
-  responseOrigin?: 'openai' | 'sample';
-  forceEngine?: 'auto' | 'local' | 'openai';
+  responseOrigin?: ResponseOriginId;
+  forceEngine?: 'auto' | SummaryEngineId;
 }
 
 export function isSummaryMode(value: unknown): value is SummaryMode {

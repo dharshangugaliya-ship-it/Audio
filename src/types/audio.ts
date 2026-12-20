@@ -39,10 +39,20 @@ export interface UserPreferences {
   defaultAnswerView: AnswerDisplayMode;
   autoSpeech: boolean;
   readingSpeed: PlaybackSpeed;
+  voiceURI: string;
+  voiceLanguage: string;
+  speechReadingMode: AnswerDisplayMode;
+  autoSubmitVoice: boolean;
   defaultProviderId: ProviderId;
 }
 
-export type InlineNoticeKind = 'microphone' | 'attachment' | 'audio' | 'validation' | 'error';
+export type InlineNoticeKind =
+  | 'microphone'
+  | 'attachment'
+  | 'audio'
+  | 'validation'
+  | 'error'
+  | 'provider';
 
 export interface InlineNotice {
   kind: InlineNoticeKind;

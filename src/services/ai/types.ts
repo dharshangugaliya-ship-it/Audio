@@ -1,6 +1,12 @@
 import type { StructuredSummary, SummaryMode } from '../summarization';
 
-export type ProviderId = 'anthropic' | 'openai' | 'google' | 'local';
+export type ProviderId = 'anthropic' | 'openai' | 'xai' | 'google' | 'local';
+export type LiveProviderId = 'openai' | 'anthropic' | 'xai' | 'google';
+export type ResponseOrigin = LiveProviderId | 'sample';
+
+export function isLiveProviderId(id: unknown): id is LiveProviderId {
+  return id === 'openai' || id === 'anthropic' || id === 'xai' || id === 'google';
+}
 
 export interface AIProvider {
   id: ProviderId;
@@ -22,7 +28,7 @@ export interface AssistantResponsePayload {
   note: string;
   rawText?: string;
   model?: string;
-  origin?: 'sample' | 'openai';
+  origin?: ResponseOrigin;
   activeSummaryMode?: SummaryMode;
   summaries?: Partial<Record<SummaryMode, StructuredSummary>>;
 }
@@ -69,14 +75,19 @@ export interface AIAdapter {
   generateResponse(context: AIRequestContext): AssistantResponsePayload;
 }
 
-export interface OpenAIProviderStatus {
-  providerId: 'openai';
+export interface ProviderStatusDTO {
+  providerId: LiveProviderId;
+  displayName: string;
+  vendor: string;
   configured: boolean;
   source: 'env' | 'runtime' | 'none';
   maskedHint: string | null;
   model: string;
+  availableModels?: string[];
   validatedAt: string | null;
 }
+
+export type OpenAIProviderStatus = ProviderStatusDTO;
 
 export interface ConversationTurnInput {
   role: 'user' | 'assistant';

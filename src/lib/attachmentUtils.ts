@@ -1,4 +1,4 @@
-import type { ChatMessage, ProviderId } from '../services/ai';
+import { isLiveProviderId, type ChatMessage, type ProviderId } from '../services/ai';
 import type { AttachmentMeta } from '../types/audio';
 
 export interface FileLike {
@@ -83,9 +83,17 @@ export function formatAnswerForClipboard(message: ChatMessage): string {
     return message.text;
   }
 
-  if (response.origin === 'openai' && response.rawText) {
+  if (isLiveProviderId(response.origin) && response.rawText) {
+    const vendorLabel =
+      response.origin === 'anthropic'
+        ? 'Anthropic'
+        : response.origin === 'xai'
+          ? 'xAI'
+          : response.origin === 'google'
+            ? 'Google'
+            : 'OpenAI';
     const modelLabel = response.model ? ` · ${response.model}` : '';
-    return `${response.rawText}\n\n[OpenAI live response${modelLabel} — AUDIO]`;
+    return `${response.rawText}\n\n[${vendorLabel} live response${modelLabel} — AUDIO]`;
   }
 
   const lines: string[] = [
@@ -115,7 +123,13 @@ export function toggleSavedId(savedIds: readonly string[], id: string): string[]
 }
 
 export function sanitizeProviderId(value: unknown, fallback: ProviderId): ProviderId {
-  if (value === 'anthropic' || value === 'openai' || value === 'google' || value === 'local') {
+  if (
+    value === 'anthropic' ||
+    value === 'openai' ||
+    value === 'xai' ||
+    value === 'google' ||
+    value === 'local'
+  ) {
     return value;
   }
   return fallback;

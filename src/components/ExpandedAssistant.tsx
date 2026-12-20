@@ -9,8 +9,20 @@ import { Composer } from './Composer';
 import { InlineNoticeBar } from './InlineNoticeBar';
 import { filterConversations, getLatestAssistantMessage } from '../lib/conversationUtils';
 import { getActiveSummary } from '../lib/summaryUtils';
-import { STARTER_PROMPTS, type ProviderId } from '../services/ai';
+import {
+  STARTER_PROMPTS,
+  getProviderById,
+  isLiveProviderId,
+  type LiveProviderId,
+  type ProviderId,
+  type ProviderStatusDTO,
+} from '../services/ai';
 import type { SummaryMode } from '../services/summarization';
+import type {
+  SpeechPlaybackState,
+  SpeechReadingMode,
+  VoiceInputState,
+} from '../services/voice';
 import type {
   AttachmentMeta,
   Conversation,
@@ -33,7 +45,7 @@ interface ExpandedAssistantProps {
   preferences: UserPreferences;
   notice: InlineNotice | null;
   isLoading: boolean;
-  openAIConfigured: boolean;
+  providerStatuses: Partial<Record<LiveProviderId, ProviderStatusDTO>>;
   onInputChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onProviderChange: (providerId: ProviderId) => void;
@@ -51,9 +63,20 @@ interface ExpandedAssistantProps {
   onCollapse: () => void;
   onMinimize: () => void;
   onOpenSettings: () => void;
-  onMicrophoneClick: () => void;
+  voiceInputState: VoiceInputState;
+  onToggleVoiceInput: () => void;
+  onStopVoiceInput: () => void;
+  onCancelVoiceInput: () => void;
+  onDismissVoiceError: () => void;
+  playbackState: SpeechPlaybackState;
+  onPlayLatest: () => void;
+  onPausePlayback: () => void;
+  onResumePlayback: () => void;
+  onStopPlayback: () => void;
+  onReplayPlayback: () => void;
+  onReadingModeChange: (mode: SpeechReadingMode) => void;
+  onToggleSpeakMessage: (message: Conversation['messages'][number], mode: SpeechReadingMode) => void;
   onEmptySubmitAttempt: () => void;
-  onAudioPlaybackClick: () => void;
   onDismissNotice: () => void;
 }
 
@@ -71,7 +94,7 @@ export function ExpandedAssistant({
   preferences,
   notice,
   isLoading,
-  openAIConfigured,
+  providerStatuses,
   onInputChange,
   onSubmit,
   onProviderChange,
@@ -89,9 +112,20 @@ export function ExpandedAssistant({
   onCollapse,
   onMinimize,
   onOpenSettings,
-  onMicrophoneClick,
+  voiceInputState,
+  onToggleVoiceInput,
+  onStopVoiceInput,
+  onCancelVoiceInput,
+  onDismissVoiceError,
+  playbackState,
+  onPlayLatest,
+  onPausePlayback,
+  onResumePlayback,
+  onStopPlayback,
+  onReplayPlayback,
+  onReadingModeChange,
+  onToggleSpeakMessage,
   onEmptySubmitAttempt,
-  onAudioPlaybackClick,
   onDismissNotice,
 }: ExpandedAssistantProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -113,6 +147,13 @@ export function ExpandedAssistant({
   const latestAssistant = getLatestAssistantMessage(activeConversation);
   const latestActiveSummary = getActiveSummary(latestAssistant?.response);
   const messageCount = activeConversation?.messages.length ?? 0;
+  const activeProviderMeta = getProviderById(providerId);
+  const activeLiveStatus = isLiveProviderId(providerId) ? providerStatuses[providerId] : undefined;
+  const emptyModeLabel = isLiveProviderId(providerId)
+    ? activeLiveStatus?.configured
+      ? `Live mode · ${activeProviderMeta.vendor} · ${activeLiveStatus.model}`
+      : `${activeProviderMeta.vendor} · API key required in Settings`
+    : 'Demonstration mode · Sample responses only';
 
   useEffect(() => {
     if (messageCount > 0) {
@@ -176,7 +217,7 @@ export function ExpandedAssistant({
             <ProviderSelector
               value={providerId}
               onChange={onProviderChange}
-              openAIConfigured={openAIConfigured}
+              providerStatuses={providerStatuses}
               direction="down"
               align="right"
             />
@@ -268,7 +309,7 @@ export function ExpandedAssistant({
                 <div className="py-10 sm:py-16 space-y-8">
                   <div className="space-y-3">
                     <p className="text-[12px] text-[var(--audio-ink-muted)]">
-                      Demonstration mode · Sample responses only
+                      {emptyModeLabel}
                     </p>
                     <h1
                       className="audio-serif text-[38px] sm:text-[46px] font-medium text-[var(--audio-ink)] leading-[1.08] tracking-[-0.015em]"
@@ -315,6 +356,9 @@ export function ExpandedAssistant({
                       isOriginalSaved={savedOriginalSet.has(message.id)}
                       summarizingMode={summarizingByMessage[message.id] ?? null}
                       summaryError={summaryErrorsByMessage[message.id] ?? null}
+                      playbackState={playbackState}
+                      onToggleSpeakMessage={onToggleSpeakMessage}
+                      onStopSpeaking={onStopPlayback}
                       onToggleExpand={onToggleMessageExpand}
                       onToggleSave={onToggleMessageSave}
                       onToggleSaveOriginal={onToggleOriginalSave}
@@ -338,13 +382,21 @@ export function ExpandedAssistant({
               {latestAssistant?.response && (
                 <AudioPlaybackBar
                   title={activeConversation?.title ?? 'Current response'}
+                  targetMessageId={latestAssistant.id}
                   durationSeconds={
                     latestActiveSummary?.estimatedDurationSeconds ??
                     latestAssistant.response.audioDurationSeconds
                   }
                   speed={preferences.readingSpeed}
+                  playbackState={playbackState}
+                  readingMode={preferences.speechReadingMode}
+                  onReadingModeChange={onReadingModeChange}
                   onSpeedChange={onReadingSpeedChange}
-                  onAttemptPlayback={onAudioPlaybackClick}
+                  onPlay={onPlayLatest}
+                  onPause={onPausePlayback}
+                  onResume={onResumePlayback}
+                  onStop={onStopPlayback}
+                  onReplay={onReplayPlayback}
                 />
               )}
 
@@ -357,11 +409,15 @@ export function ExpandedAssistant({
                 attachments={attachments}
                 onFilesSelected={onFilesSelected}
                 onRemoveAttachment={onRemoveAttachment}
-                onMicrophoneClick={onMicrophoneClick}
+                voiceInputState={voiceInputState}
+                onToggleVoiceInput={onToggleVoiceInput}
+                onStopVoiceInput={onStopVoiceInput}
+                onCancelVoiceInput={onCancelVoiceInput}
+                onDismissVoiceError={onDismissVoiceError}
                 onEmptySubmitAttempt={onEmptySubmitAttempt}
                 disabled={isLoading}
                 showProviderSelector={true}
-                openAIConfigured={openAIConfigured}
+                providerStatuses={providerStatuses}
                 providerClassName="sm:hidden"
                 providerDirection="up"
                 placeholder="Continue the inquiry or ask something new…"

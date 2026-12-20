@@ -3,7 +3,8 @@ import { GripHorizontal, Maximize2, Minus, Settings } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { Composer } from './Composer';
 import { InlineNoticeBar } from './InlineNoticeBar';
-import type { ProviderId } from '../services/ai';
+import type { LiveProviderId, ProviderId, ProviderStatusDTO } from '../services/ai';
+import type { VoiceInputState } from '../services/voice';
 import type { AttachmentMeta, InlineNotice, PanelPosition } from '../types/audio';
 
 interface CompactAssistantProps {
@@ -14,7 +15,7 @@ interface CompactAssistantProps {
   attachments: readonly AttachmentMeta[];
   notice: InlineNotice | null;
   isLoading: boolean;
-  openAIConfigured: boolean;
+  providerStatuses: Partial<Record<LiveProviderId, ProviderStatusDTO>>;
   onInputChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onProviderChange: (providerId: ProviderId) => void;
@@ -23,7 +24,11 @@ interface CompactAssistantProps {
   onExpand: () => void;
   onMinimize: () => void;
   onOpenSettings: () => void;
-  onMicrophoneClick: () => void;
+  voiceInputState: VoiceInputState;
+  onToggleVoiceInput: () => void;
+  onStopVoiceInput: () => void;
+  onCancelVoiceInput: () => void;
+  onDismissVoiceError: () => void;
   onEmptySubmitAttempt: () => void;
   onDismissNotice: () => void;
   onDragStart: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -38,7 +43,7 @@ export function CompactAssistant({
   attachments,
   notice,
   isLoading,
-  openAIConfigured,
+  providerStatuses,
   onInputChange,
   onSubmit,
   onProviderChange,
@@ -47,7 +52,11 @@ export function CompactAssistant({
   onExpand,
   onMinimize,
   onOpenSettings,
-  onMicrophoneClick,
+  voiceInputState,
+  onToggleVoiceInput,
+  onStopVoiceInput,
+  onCancelVoiceInput,
+  onDismissVoiceError,
   onEmptySubmitAttempt,
   onDismissNotice,
   onDragStart,
@@ -128,9 +137,13 @@ export function CompactAssistant({
           attachments={attachments}
           onFilesSelected={onFilesSelected}
           onRemoveAttachment={onRemoveAttachment}
-          onMicrophoneClick={onMicrophoneClick}
+          voiceInputState={voiceInputState}
+          onToggleVoiceInput={onToggleVoiceInput}
+          onStopVoiceInput={onStopVoiceInput}
+          onCancelVoiceInput={onCancelVoiceInput}
+          onDismissVoiceError={onDismissVoiceError}
           onEmptySubmitAttempt={onEmptySubmitAttempt}
-          openAIConfigured={openAIConfigured}
+          providerStatuses={providerStatuses}
           disabled={isLoading}
           placeholder="Ask AUDIO…"
           providerDirection="down"

@@ -1,4 +1,4 @@
-import type { AssistantResponsePayload, ChatMessage } from '../services/ai';
+import { isLiveProviderId, type AssistantResponsePayload, type ChatMessage } from '../services/ai';
 import type { StructuredSummary, SummaryMode } from '../services/summarization';
 
 /**
@@ -40,7 +40,7 @@ export function getActiveSummary(
 
 export function formatStructuredSummaryForClipboard(
   summary: StructuredSummary,
-  responseOrigin: 'openai' | 'sample' = 'sample'
+  responseOrigin: 'openai' | 'anthropic' | 'xai' | 'google' | 'sample' = 'sample'
 ): string {
   const lines: string[] = [summary.title, '', summary.overview];
 
@@ -73,10 +73,9 @@ export function formatStructuredSummaryForClipboard(
     lines.push('', `Uncertainty & caveats: ${summary.uncertaintyNote}`);
   }
 
-  const originTag =
-    responseOrigin === 'openai'
-      ? `[AUDIO summary · ${summary.note}]`
-      : `[Demonstration data · ${summary.note}]`;
+  const originTag = isLiveProviderId(responseOrigin)
+    ? `[AUDIO summary · ${summary.note}]`
+    : `[Demonstration data · ${summary.note}]`;
   lines.push('', originTag);
   return lines.join('\n');
 }
@@ -87,9 +86,17 @@ export function formatOriginalResponseForClipboard(message: ChatMessage): string
     return message.text;
   }
   const fullText = getOriginalResponseText(response);
-  if (response.origin === 'openai') {
+  if (isLiveProviderId(response.origin)) {
+    const vendorLabel =
+      response.origin === 'anthropic'
+        ? 'Anthropic'
+        : response.origin === 'xai'
+          ? 'xAI'
+          : response.origin === 'google'
+            ? 'Google'
+            : 'OpenAI';
     const modelLabel = response.model ? ` · ${response.model}` : '';
-    return `${fullText}\n\n[Original complete response · OpenAI${modelLabel} — AUDIO]`;
+    return `${fullText}\n\n[Original complete response · ${vendorLabel}${modelLabel} — AUDIO]`;
   }
   return `${fullText}\n\n[Original demonstration response — AUDIO]`;
 }

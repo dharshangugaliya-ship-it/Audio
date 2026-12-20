@@ -290,7 +290,7 @@ export function generateLocalStructuredSummary(options: {
   question?: string;
   originalResponse: string;
   mode: SummaryMode;
-  responseOrigin?: 'openai' | 'sample';
+  responseOrigin?: 'openai' | 'anthropic' | 'xai' | 'google' | 'sample';
 }): StructuredSummary {
   const original = options.originalResponse.trim();
   const sourceWordCount = countWords(original);

@@ -1,8 +1,11 @@
 import OpenAI from 'openai';
+import { normalizeProviderError } from '../providerErrors.ts';
+import { getConfiguredProviderModel } from '../providerStore.ts';
 import { buildLiveResponsePayload } from '../responseParser.ts';
 import type {
   IncomingChatMessage,
   LiveResponsePayload,
+  NormalizedError,
   ProviderServerAdapter,
 } from '../types.ts';
 
@@ -19,6 +22,16 @@ function createClient(apiKey: string): OpenAI {
 
 export const openaiServerAdapter: ProviderServerAdapter = {
   id: 'openai',
+  displayName: 'GPT',
+  vendor: 'OpenAI',
+
+  initialize(): void {
+    // OpenAI SDK clients are instantiated per request using isolated active credentials.
+  },
+
+  getModel(): string {
+    return getConfiguredProviderModel('openai');
+  },
 
   async validateApiKey(apiKey: string): Promise<void> {
     const client = createClient(apiKey);
@@ -55,6 +68,12 @@ export const openaiServerAdapter: ProviderServerAdapter = {
       id: completion.id || `openai-${Date.now()}`,
       model: completion.model || options.model,
       rawText: content,
+      origin: 'openai',
+      vendorLabel: 'OpenAI',
     });
+  },
+
+  normalizeError(error: unknown): NormalizedError {
+    return normalizeProviderError('OpenAI', error);
   },
 };

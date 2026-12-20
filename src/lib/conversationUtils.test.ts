@@ -9,6 +9,7 @@ import {
   formatDuration,
   formatShortDate,
   getLatestAssistantMessage,
+  shouldStartNewConversationForProvider,
 } from './conversationUtils';
 import { matchSamplePayload } from '../services/ai';
 import type { Conversation } from '../types/audio';
@@ -53,7 +54,7 @@ test('matchSamplePayload matches domain keywords and marks response as Phase 1 s
   assert.ok(fallback.summary.includes('demonstration interface'));
 });
 
-test('appendExchangeToConversations creates new top conversation and appends to existing', () => {
+test('appendExchangeToConversations keeps same-provider turns together and isolates different providers', () => {
   const user1 = createUserMessage('u1', 'Quiet spaces', 'anthropic', '2026-12-19T10:00:00.000Z');
   const payload = matchSamplePayload({
     prompt: 'Quiet spaces',
@@ -74,10 +75,30 @@ test('appendExchangeToConversations creates new top conversation and appends to 
   assert.equal(created.conversations.length, 1);
   assert.equal(created.activeId, 'new-1');
   assert.equal(created.conversations[0].messages.length, 2);
+  assert.equal(shouldStartNewConversationForProvider(created.conversations[0], 'anthropic'), false);
+  assert.equal(shouldStartNewConversationForProvider(created.conversations[0], 'openai'), true);
 
+  // Follow-up with the same provider appends cleanly.
+  const followUser = createUserMessage('u1b', 'More on lighting', 'anthropic', '2026-12-19T10:02:00.000Z');
+  const followAsst = createSampleAssistantMessage('a1b', payload, 'anthropic', '2026-12-19T10:02:01.000Z');
+  const sameProvider = appendExchangeToConversations(created.conversations, {
+    activeConversationId: 'new-1',
+    newConversationId: 'unused-id',
+    userMessage: followUser,
+    assistantMessage: followAsst,
+    providerId: 'anthropic',
+    timestamp: '2026-12-19T10:02:01.000Z',
+  });
+
+  assert.equal(sameProvider.conversations.length, 1);
+  assert.equal(sameProvider.activeId, 'new-1');
+  assert.equal(sameProvider.conversations[0].messages.length, 4);
+  assert.equal(sameProvider.conversations[0].providerId, 'anthropic');
+
+  // Submitting under a different provider creates a new isolated thread and preserves the original.
   const user2 = createUserMessage('u2', 'Follow up memo', 'openai', '2026-12-19T10:05:00.000Z');
   const assistant2 = createSampleAssistantMessage('a2', payload, 'openai', '2026-12-19T10:05:01.000Z');
-  const updated = appendExchangeToConversations(created.conversations, {
+  const isolated = appendExchangeToConversations(sameProvider.conversations, {
     activeConversationId: 'new-1',
     newConversationId: 'new-2',
     userMessage: user2,
@@ -86,10 +107,53 @@ test('appendExchangeToConversations creates new top conversation and appends to 
     timestamp: '2026-12-19T10:05:01.000Z',
   });
 
-  assert.equal(updated.conversations.length, 1);
-  assert.equal(updated.conversations[0].messages.length, 4);
-  assert.equal(updated.conversations[0].providerId, 'openai');
-  assert.equal(getLatestAssistantMessage(updated.conversations[0])?.id, 'a2');
+  assert.equal(isolated.conversations.length, 2);
+  assert.equal(isolated.activeId, 'new-2');
+  assert.equal(isolated.conversations[0].providerId, 'openai');
+  assert.equal(isolated.conversations[0].messages.length, 2);
+  assert.equal(getLatestAssistantMessage(isolated.conversations[0])?.id, 'a2');
+
+  const preservedAnthropic = isolated.conversations.find((c) => c.id === 'new-1');
+  assert.ok(preservedAnthropic);
+  assert.equal(preservedAnthropic.providerId, 'anthropic');
+  assert.equal(preservedAnthropic.messages.length, 4);
+
+  // Switching again to Grok (xAI) creates a third isolated thread without touching Claude or GPT.
+  const user3 = createUserMessage('u3', 'Compare sorting bounds', 'xai', '2026-12-19T10:10:00.000Z');
+  const assistant3 = createSampleAssistantMessage('a3', payload, 'xai', '2026-12-19T10:10:01.000Z');
+  const threeWay = appendExchangeToConversations(isolated.conversations, {
+    activeConversationId: 'new-2',
+    newConversationId: 'new-3',
+    userMessage: user3,
+    assistantMessage: assistant3,
+    providerId: 'xai',
+    timestamp: '2026-12-19T10:10:01.000Z',
+  });
+
+  assert.equal(threeWay.conversations.length, 3);
+  assert.equal(threeWay.activeId, 'new-3');
+  assert.equal(threeWay.conversations[0].providerId, 'xai');
+  assert.equal(threeWay.conversations.find((c) => c.id === 'new-2')?.providerId, 'openai');
+  assert.equal(threeWay.conversations.find((c) => c.id === 'new-1')?.providerId, 'anthropic');
+
+  // Switching again to Gemini (Google) creates a fourth isolated thread without touching the other three.
+  const user4 = createUserMessage('u4', 'Summarize light refraction', 'google', '2026-12-19T10:15:00.000Z');
+  const assistant4 = createSampleAssistantMessage('a4', payload, 'google', '2026-12-19T10:15:01.000Z');
+  const fourWay = appendExchangeToConversations(threeWay.conversations, {
+    activeConversationId: 'new-3',
+    newConversationId: 'new-4',
+    userMessage: user4,
+    assistantMessage: assistant4,
+    providerId: 'google',
+    timestamp: '2026-12-19T10:15:01.000Z',
+  });
+
+  assert.equal(fourWay.conversations.length, 4);
+  assert.equal(fourWay.activeId, 'new-4');
+  assert.equal(fourWay.conversations[0].providerId, 'google');
+  assert.equal(fourWay.conversations.find((c) => c.id === 'new-3')?.providerId, 'xai');
+  assert.equal(fourWay.conversations.find((c) => c.id === 'new-2')?.providerId, 'openai');
+  assert.equal(fourWay.conversations.find((c) => c.id === 'new-1')?.providerId, 'anthropic');
 });
 
 test('filterConversations searches title and message text case-insensitively', () => {

@@ -119,7 +119,17 @@ export function parseModelStructuredSummary(options: {
   mode: SummaryMode;
   originalResponse: string;
   model: string;
+  engine?: 'openai' | 'anthropic' | 'xai' | 'google';
 }): StructuredSummary | null {
+  const engine: 'openai' | 'anthropic' | 'xai' | 'google' = options.engine ?? 'openai';
+  const engineLabel =
+    engine === 'anthropic'
+      ? 'Anthropic'
+      : engine === 'xai'
+        ? 'xAI'
+        : engine === 'google'
+          ? 'Google'
+          : 'OpenAI';
   let parsed: unknown;
   try {
     parsed = JSON.parse(extractJsonString(options.rawJson));
@@ -185,11 +195,11 @@ export function parseModelStructuredSummary(options: {
     ...(examples.length > 0 ? { examples } : {}),
     ...(takeaway ? { takeaway } : {}),
     ...(rawUncertainty ? { uncertaintyNote: rawUncertainty } : {}),
-    engine: 'openai',
+    engine,
     model: options.model,
     generatedAt: new Date().toISOString(),
     estimatedDurationSeconds: estimateReadingDurationSeconds(summaryText),
     sourceWordCount,
-    note: `${modeLabel[options.mode]} · OpenAI · ${options.model}`,
+    note: `${modeLabel[options.mode]} · ${engineLabel} · ${options.model}`,
   };
 }

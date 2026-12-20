@@ -5,6 +5,8 @@ import { ExpandedAssistant } from './components/ExpandedAssistant';
 import { MinimizedBar } from './components/MinimizedBar';
 import { SettingsModal } from './components/SettingsModal';
 import { useDraggableCompactPanel, useDraggableMinimizedBar } from './hooks/useDraggablePanel';
+import { useSpeechPlayback } from './hooks/useSpeechPlayback';
+import { useVoiceInput } from './hooks/useVoiceInput';
 import {
   sanitizeProviderId,
   toggleSavedId,
@@ -15,23 +17,32 @@ import {
   createLoadingAssistantMessage,
   createSampleAssistantMessage,
   createUserMessage,
+  getLatestAssistantMessage,
   replaceAssistantMessage,
+  shouldStartNewConversationForProvider,
 } from './lib/conversationUtils';
 import {
   getOriginalResponseText,
   updateMessageSummaryCache,
 } from './lib/summaryUtils';
 import {
+  SUPPORTED_SPEECH_LANGUAGES,
+  type SpeechReadingMode,
+} from './services/voice';
+import {
   DEFAULT_PROVIDER_ID,
   INITIAL_CONVERSATIONS,
-  OpenAIClientError,
-  fetchOpenAIStatus,
+  ProviderClientError,
+  fetchAllProviderStatuses,
+  getProviderById,
+  isLiveProviderId,
   sampleAdapter,
-  sendOpenAIConversation,
+  sendProviderConversation,
   type ChatMessage,
   type ConversationTurnInput,
-  type OpenAIProviderStatus,
+  type LiveProviderId,
   type ProviderId,
+  type ProviderStatusDTO,
 } from './services/ai';
 import {
   SummarizationClientError,
@@ -59,22 +70,67 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   defaultAnswerView: 'summary',
   autoSpeech: false,
   readingSpeed: '1.0×',
+  voiceURI: '',
+  voiceLanguage: 'auto',
+  speechReadingMode: 'summary',
+  autoSubmitVoice: false,
   defaultProviderId: DEFAULT_PROVIDER_ID,
 };
 
-const DEFAULT_OPENAI_STATUS: OpenAIProviderStatus = {
-  providerId: 'openai',
-  configured: false,
-  source: 'none',
-  maskedHint: null,
-  model: 'gpt-4o-mini',
-  validatedAt: null,
+const DEFAULT_PROVIDER_STATUSES: Record<LiveProviderId, ProviderStatusDTO> = {
+  openai: {
+    providerId: 'openai',
+    displayName: 'GPT',
+    vendor: 'OpenAI',
+    configured: false,
+    source: 'none',
+    maskedHint: null,
+    model: 'gpt-4o-mini',
+    validatedAt: null,
+  },
+  anthropic: {
+    providerId: 'anthropic',
+    displayName: 'Claude',
+    vendor: 'Anthropic',
+    configured: false,
+    source: 'none',
+    maskedHint: null,
+    model: 'claude-sonnet-5-5',
+    validatedAt: null,
+  },
+  xai: {
+    providerId: 'xai',
+    displayName: 'Grok',
+    vendor: 'xAI',
+    configured: false,
+    source: 'none',
+    maskedHint: null,
+    model: 'grok-4.7',
+    validatedAt: null,
+  },
+  google: {
+    providerId: 'google',
+    displayName: 'Gemini',
+    vendor: 'Google',
+    configured: false,
+    source: 'none',
+    maskedHint: null,
+    model: 'gemini-helium',
+    validatedAt: null,
+  },
 };
 
 function sanitizeSpeed(value: unknown): PlaybackSpeed {
   return PLAYBACK_SPEED_OPTIONS.includes(value as PlaybackSpeed)
     ? (value as PlaybackSpeed)
     : '1.0×';
+}
+
+function sanitizeVoiceLanguage(value: unknown): string {
+  if (typeof value !== 'string') {
+    return 'auto';
+  }
+  return SUPPORTED_SPEECH_LANGUAGES.some((item) => item.code === value) ? value : 'auto';
 }
 
 function loadInitialPreferences(): UserPreferences {
@@ -90,6 +146,10 @@ function loadInitialPreferences(): UserPreferences {
       defaultAnswerView: parsed.defaultAnswerView === 'full' ? 'full' : 'summary',
       autoSpeech: Boolean(parsed.autoSpeech),
       readingSpeed: sanitizeSpeed(parsed.readingSpeed),
+      voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI : '',
+      voiceLanguage: sanitizeVoiceLanguage(parsed.voiceLanguage),
+      speechReadingMode: parsed.speechReadingMode === 'full' ? 'full' : 'summary',
+      autoSubmitVoice: Boolean(parsed.autoSubmitVoice),
       defaultProviderId: sanitizeProviderId(parsed.defaultProviderId, DEFAULT_PROVIDER_ID),
     };
   } catch {
@@ -181,7 +241,8 @@ export default function App() {
   const [providerId, setProviderId] = useState<ProviderId>(
     () => loadInitialPreferences().defaultProviderId
   );
-  const [openAIStatus, setOpenAIStatus] = useState<OpenAIProviderStatus>(DEFAULT_OPENAI_STATUS);
+  const [providerStatuses, setProviderStatuses] =
+    useState<Record<LiveProviderId, ProviderStatusDTO>>(DEFAULT_PROVIDER_STATUSES);
   const [inputValue, setInputValue] = useState('');
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>(loadInitialConversations);
@@ -209,20 +270,43 @@ export default function App() {
   const pendingTimersRef = useRef<number[]>([]);
   const conversationsRef = useRef<Conversation[]>(conversations);
   conversationsRef.current = conversations;
+  const activeConversationIdRef = useRef<string | null>(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  const preferencesRef = useRef<UserPreferences>(preferences);
+  preferencesRef.current = preferences;
+  const pendingAutoReadRef = useRef<{
+    conversationId: string;
+    messageId: string;
+  } | null>(null);
 
   const compactDrag = useDraggableCompactPanel(viewMode === 'compact');
   const minimizedDrag = useDraggableMinimizedBar();
 
+  const speech = useSpeechPlayback({
+    speed: preferences.readingSpeed,
+    voiceURI: preferences.voiceURI,
+    language: preferences.voiceLanguage,
+    defaultReadingMode: preferences.speechReadingMode,
+  });
+  const speakMessageRef = useRef(speech.speakMessage);
+  speakMessageRef.current = speech.speakMessage;
+  const stopPlaybackRef = useRef(speech.stopPlayback);
+  stopPlaybackRef.current = speech.stopPlayback;
+
   useEffect(() => {
     let active = true;
-    fetchOpenAIStatus()
-      .then((status) => {
-        if (active) {
-          setOpenAIStatus(status);
+    fetchAllProviderStatuses()
+      .then((statuses) => {
+        if (!active) {
+          return;
         }
+        setProviderStatuses((prev) => ({
+          ...prev,
+          ...statuses,
+        }));
       })
       .catch(() => {
-        // Leave default unconfigured status cleanly if server status route is unreachable.
+        // Leave default unconfigured statuses cleanly if server status route is unreachable.
       });
     return () => {
       active = false;
@@ -285,6 +369,34 @@ export default function App() {
     }
   }, []);
 
+  const handleProviderStatusChange = useCallback(
+    (targetProviderId: LiveProviderId, status: ProviderStatusDTO) => {
+      setProviderStatuses((prev) => ({ ...prev, [targetProviderId]: status }));
+    },
+    []
+  );
+
+  const handleProviderChange = useCallback(
+    (nextProviderId: ProviderId) => {
+      setProviderId(nextProviderId);
+      const currentConv = activeConversationId
+        ? conversationsRef.current.find((item) => item.id === activeConversationId) ?? null
+        : null;
+      if (currentConv && shouldStartNewConversationForProvider(currentConv, nextProviderId)) {
+        const previousVendor = getProviderById(currentConv.providerId).name;
+        const nextVendor = getProviderById(nextProviderId).name;
+        setNotice({
+          kind: 'provider',
+          title: 'Separate thread per provider',
+          detail: `Keeping this ${previousVendor} conversation intact. Your next question starts a new ${nextVendor} thread.`,
+        });
+      } else {
+        setNotice((prev) => (prev?.kind === 'provider' ? null : prev));
+      }
+    },
+    [activeConversationId]
+  );
+
   const runSummarizationForMessage = useCallback(
     async (options: {
       conversationId: string;
@@ -292,7 +404,7 @@ export default function App() {
       question?: string;
       originalResponse: string;
       mode: SummaryMode;
-      responseOrigin: 'openai' | 'sample';
+      responseOrigin: LiveProviderId | 'sample';
     }) => {
       const { conversationId, messageId, question, originalResponse, mode, responseOrigin } =
         options;
@@ -307,6 +419,17 @@ export default function App() {
           mode,
           responseOrigin,
         });
+        const currentConv = conversationsRef.current.find((item) => item.id === conversationId);
+        const currentMsg = currentConv?.messages.find((item) => item.id === messageId);
+        const updatedMessageForSpeech: ChatMessage | null =
+          currentMsg?.response
+            ? {
+                ...currentMsg,
+                response: updateMessageSummaryCache(currentMsg.response, structured),
+              }
+            : null;
+        const updatedConvTitle = currentConv?.title ?? '';
+
         setConversations((prev) =>
           prev.map((conv) => {
             if (conv.id !== conversationId) {
@@ -326,6 +449,28 @@ export default function App() {
             };
           })
         );
+
+        const pendingAuto = pendingAutoReadRef.current;
+        if (
+          mode === 'short' &&
+          pendingAuto &&
+          pendingAuto.conversationId === conversationId &&
+          pendingAuto.messageId === messageId
+        ) {
+          pendingAutoReadRef.current = null;
+          if (
+            preferencesRef.current.autoSpeech &&
+            activeConversationIdRef.current === conversationId &&
+            updatedMessageForSpeech
+          ) {
+            speakMessageRef.current(
+              updatedMessageForSpeech,
+              conversationId,
+              updatedConvTitle || 'Current response',
+              'summary'
+            );
+          }
+        }
       } catch (error) {
         const message =
           error instanceof SummarizationClientError
@@ -335,6 +480,31 @@ export default function App() {
           ...prev,
           [messageId]: { mode, message },
         }));
+
+        const pendingAuto = pendingAutoReadRef.current;
+        if (
+          mode === 'short' &&
+          pendingAuto &&
+          pendingAuto.conversationId === conversationId &&
+          pendingAuto.messageId === messageId
+        ) {
+          pendingAutoReadRef.current = null;
+          if (
+            preferencesRef.current.autoSpeech &&
+            activeConversationIdRef.current === conversationId
+          ) {
+            const conv = conversationsRef.current.find((item) => item.id === conversationId);
+            const fallbackMsg = conv?.messages.find((item) => item.id === messageId);
+            if (fallbackMsg) {
+              speakMessageRef.current(
+                fallbackMsg,
+                conversationId,
+                conv?.title ?? 'Current response',
+                'summary'
+              );
+            }
+          }
+        }
       } finally {
         setSummarizingByMessage((prev) => {
           const next = { ...prev };
@@ -398,7 +568,9 @@ export default function App() {
         question,
         originalResponse,
         mode,
-        responseOrigin: targetMsg.response.origin === 'openai' ? 'openai' : 'sample',
+        responseOrigin: isLiveProviderId(targetMsg.response.origin)
+          ? targetMsg.response.origin
+          : 'sample',
       });
     },
     [runSummarizationForMessage]
@@ -437,6 +609,21 @@ export default function App() {
           if (preferences.defaultAnswerView === 'full') {
             setExpandedMessageIds((prev) => ({ ...prev, [assistantMessageId]: true }));
           }
+          if (preferencesRef.current.autoSpeech) {
+            if (preferencesRef.current.speechReadingMode === 'full') {
+              if (activeConversationIdRef.current === conversationId) {
+                const conv = conversationsRef.current.find((item) => item.id === conversationId);
+                speakMessageRef.current(
+                  readyMessage,
+                  conversationId,
+                  conv?.title ?? prompt,
+                  'full'
+                );
+              }
+            } else {
+              pendingAutoReadRef.current = { conversationId, messageId: assistantMessageId };
+            }
+          }
           // Pipeline: Original response -> Summarization engine -> Structured answer
           void runSummarizationForMessage({
             conversationId,
@@ -471,27 +658,29 @@ export default function App() {
     [preferences.defaultAnswerView, runSummarizationForMessage]
   );
 
-  const resolveOpenAIResponse = useCallback(
+  const resolveLiveResponse = useCallback(
     async (options: {
       conversationId: string;
       assistantMessageId: string;
+      targetProviderId: LiveProviderId;
       contextTurns: ConversationTurnInput[];
     }) => {
-      const { conversationId, assistantMessageId, contextTurns } = options;
+      const { conversationId, assistantMessageId, targetProviderId, contextTurns } = options;
+      const vendorLabel = getProviderById(targetProviderId).vendor;
       setPendingCount((prev) => prev + 1);
 
       try {
-        const payload = await sendOpenAIConversation(contextTurns);
+        const payload = await sendProviderConversation(targetProviderId, contextTurns);
         const resolvedAt = new Date().toISOString();
         const readyMessage: ChatMessage = {
           id: assistantMessageId,
           role: 'assistant',
           text: payload.headline,
-          providerId: 'openai',
+          providerId: targetProviderId,
           createdAt: resolvedAt,
           isSample: false,
           status: 'ready',
-          response: { ...payload, origin: 'openai' },
+          response: { ...payload, origin: targetProviderId },
         };
         setConversations((prev) =>
           replaceAssistantMessage(prev, conversationId, assistantMessageId, readyMessage)
@@ -501,31 +690,46 @@ export default function App() {
         }
         const latestUserTurn = [...contextTurns].reverse().find((t) => t.role === 'user')?.content;
         const originalText = getOriginalResponseText(payload);
+        if (preferencesRef.current.autoSpeech && originalText) {
+          if (preferencesRef.current.speechReadingMode === 'full') {
+            if (activeConversationIdRef.current === conversationId) {
+              const conv = conversationsRef.current.find((item) => item.id === conversationId);
+              speakMessageRef.current(
+                readyMessage,
+                conversationId,
+                conv?.title ?? latestUserTurn ?? 'Current response',
+                'full'
+              );
+            }
+          } else {
+            pendingAutoReadRef.current = { conversationId, messageId: assistantMessageId };
+          }
+        }
         if (originalText) {
-          // Pipeline: OpenAI original response -> Summarization engine -> Structured answer
+          // Shared pipeline: Provider original response -> Summarization engine -> Structured answer
           void runSummarizationForMessage({
             conversationId,
             messageId: assistantMessageId,
             question: latestUserTurn,
             originalResponse: originalText,
             mode: 'short',
-            responseOrigin: 'openai',
+            responseOrigin: targetProviderId,
           });
         }
       } catch (error) {
         const resolvedAt = new Date().toISOString();
         const message =
-          error instanceof OpenAIClientError
+          error instanceof ProviderClientError
             ? error.message
-            : 'An unexpected error occurred while contacting OpenAI. Please retry.';
-        const code = error instanceof OpenAIClientError ? error.code : 'SERVER_ERROR';
+            : `An unexpected error occurred while contacting ${vendorLabel}. Please retry.`;
+        const code = error instanceof ProviderClientError ? error.code : 'SERVER_ERROR';
 
         setConversations((prev) =>
           replaceAssistantMessage(prev, conversationId, assistantMessageId, {
             id: assistantMessageId,
             role: 'assistant',
             text: message,
-            providerId: 'openai',
+            providerId: targetProviderId,
             createdAt: resolvedAt,
             isSample: false,
             status: 'error',
@@ -553,16 +757,21 @@ export default function App() {
       }
 
       const timestamp = new Date().toISOString();
-      const targetConversationId = activeConversationId;
-      const newConvId = nextId('conv');
-      const resolvedConversationId = targetConversationId ?? newConvId;
-
-      const existingConversation = targetConversationId
-        ? conversationsRef.current.find((item) => item.id === targetConversationId) ?? null
+      const existingConversation = activeConversationId
+        ? conversationsRef.current.find((item) => item.id === activeConversationId) ?? null
         : null;
-      const priorTurns = existingConversation
-        ? buildConversationContext(existingConversation.messages)
-        : [];
+      const startsNewThread = shouldStartNewConversationForProvider(
+        existingConversation,
+        providerId
+      );
+      const effectiveTargetConvId = startsNewThread ? null : activeConversationId;
+      const newConvId = nextId('conv');
+      const resolvedConversationId = effectiveTargetConvId ?? newConvId;
+
+      const priorTurns =
+        effectiveTargetConvId && existingConversation
+          ? buildConversationContext(existingConversation.messages)
+          : [];
       const contextTurns: ConversationTurnInput[] = [
         ...priorTurns,
         { role: 'user', content: prompt },
@@ -576,22 +785,21 @@ export default function App() {
         attachments
       );
       const loadingAssistantId = nextId('asst');
-      const loadingAssistant: ChatMessage =
-        providerId === 'openai'
-          ? {
-              id: loadingAssistantId,
-              role: 'assistant',
-              text: 'Waiting for OpenAI response…',
-              providerId: 'openai',
-              createdAt: timestamp,
-              isSample: false,
-              status: 'loading',
-            }
-          : createLoadingAssistantMessage(loadingAssistantId, providerId, timestamp);
+      const loadingAssistant: ChatMessage = isLiveProviderId(providerId)
+        ? {
+            id: loadingAssistantId,
+            role: 'assistant',
+            text: `Waiting for ${getProviderById(providerId).vendor} response…`,
+            providerId,
+            createdAt: timestamp,
+            isSample: false,
+            status: 'loading',
+          }
+        : createLoadingAssistantMessage(loadingAssistantId, providerId, timestamp);
 
       setConversations((prev) => {
         const result = appendExchangeToConversations(prev, {
-          activeConversationId: targetConversationId,
+          activeConversationId: effectiveTargetConvId,
           newConversationId: newConvId,
           userMessage,
           assistantMessage: loadingAssistant,
@@ -607,10 +815,11 @@ export default function App() {
       setNotice(null);
       setViewMode('expanded');
 
-      if (providerId === 'openai') {
-        void resolveOpenAIResponse({
+      if (isLiveProviderId(providerId)) {
+        void resolveLiveResponse({
           conversationId: resolvedConversationId,
           assistantMessageId: loadingAssistantId,
+          targetProviderId: providerId,
           contextTurns,
         });
       } else {
@@ -626,7 +835,7 @@ export default function App() {
       activeConversationId,
       attachments,
       providerId,
-      resolveOpenAIResponse,
+      resolveLiveResponse,
       resolveSampleResponse,
     ]
   );
@@ -646,28 +855,28 @@ export default function App() {
       const retryProvider = conv.messages[assistantIndex].providerId;
       const timestamp = new Date().toISOString();
 
-      const loadingMsg: ChatMessage =
-        retryProvider === 'openai'
-          ? {
-              id: assistantMessageId,
-              role: 'assistant',
-              text: 'Waiting for OpenAI response…',
-              providerId: 'openai',
-              createdAt: timestamp,
-              isSample: false,
-              status: 'loading',
-            }
-          : createLoadingAssistantMessage(assistantMessageId, retryProvider, timestamp);
+      const loadingMsg: ChatMessage = isLiveProviderId(retryProvider)
+        ? {
+            id: assistantMessageId,
+            role: 'assistant',
+            text: `Waiting for ${getProviderById(retryProvider).vendor} response…`,
+            providerId: retryProvider,
+            createdAt: timestamp,
+            isSample: false,
+            status: 'loading',
+          }
+        : createLoadingAssistantMessage(assistantMessageId, retryProvider, timestamp);
 
       setConversations((prev) =>
         replaceAssistantMessage(prev, conv.id, assistantMessageId, loadingMsg)
       );
 
-      if (retryProvider === 'openai') {
+      if (isLiveProviderId(retryProvider)) {
         const contextTurns = buildConversationContext(conv.messages, assistantMessageId);
-        void resolveOpenAIResponse({
+        void resolveLiveResponse({
           conversationId: conv.id,
           assistantMessageId,
+          targetProviderId: retryProvider,
           contextTurns: contextTurns.length > 0 ? contextTurns : [{ role: 'user', content: promptText }],
         });
       } else {
@@ -679,7 +888,7 @@ export default function App() {
         });
       }
     },
-    [resolveOpenAIResponse, resolveSampleResponse]
+    [resolveLiveResponse, resolveSampleResponse]
   );
 
   const handleFilesSelected = useCallback(
@@ -739,19 +948,44 @@ export default function App() {
     setSavedOriginalIds((prev) => toggleSavedId(prev, messageId));
   }, []);
 
+  const voiceInput = useVoiceInput({
+    currentInput: inputValue,
+    language: preferences.voiceLanguage,
+    autoSubmitVoice: preferences.autoSubmitVoice,
+    disabled: isLoading,
+    onInputChange: setInputValue,
+    onAutoSubmit: handleSubmitPrompt,
+  });
+
   const handleNewConversation = useCallback(() => {
+    stopPlaybackRef.current();
+    pendingAutoReadRef.current = null;
     setActiveConversationId(null);
     setInputValue('');
     setAttachments([]);
     setNotice(null);
   }, []);
 
-  const handleSelectConversation = useCallback((id: string) => {
-    setActiveConversationId(id);
-    setNotice(null);
-  }, []);
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      if (id !== activeConversationIdRef.current) {
+        stopPlaybackRef.current();
+        pendingAutoReadRef.current = null;
+      }
+      setActiveConversationId(id);
+      setNotice(null);
+    },
+    []
+  );
 
   const handleDeleteConversation = useCallback((id: string) => {
+    if (
+      id === activeConversationIdRef.current ||
+      speech.playbackState.conversationId === id
+    ) {
+      stopPlaybackRef.current();
+      pendingAutoReadRef.current = null;
+    }
     setConversations((prev) => {
       const target = prev.find((item) => item.id === id);
       if (target) {
@@ -765,9 +999,11 @@ export default function App() {
       );
       return next;
     });
-  }, []);
+  }, [speech.playbackState.conversationId]);
 
   const handleResetSamples = useCallback(() => {
+    stopPlaybackRef.current();
+    pendingAutoReadRef.current = null;
     pendingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
     pendingTimersRef.current = [];
     setPendingCount(0);
@@ -792,21 +1028,63 @@ export default function App() {
     });
   }, []);
 
-  const handleMicrophoneClick = useCallback(() => {
-    setNotice({
-      kind: 'microphone',
-      title: 'Voice input unavailable',
-      detail: 'Microphone capture and speech engines are not connected in this version.',
-    });
-  }, []);
+  const handlePlayLatest = useCallback(() => {
+    const conv = activeConversationIdRef.current
+      ? conversationsRef.current.find((item) => item.id === activeConversationIdRef.current) ?? null
+      : null;
+    const latest = getLatestAssistantMessage(conv);
+    if (!conv || !latest?.response) {
+      return;
+    }
+    speech.speakMessage(
+      latest,
+      conv.id,
+      conv.title,
+      preferencesRef.current.speechReadingMode
+    );
+  }, [speech]);
 
-  const handleAudioPlaybackClick = useCallback(() => {
-    setNotice({
-      kind: 'audio',
-      title: 'Audio playback unavailable',
-      detail: 'No speech synthesis engine is connected; controls preview layout and speed preference only.',
-    });
-  }, []);
+  const handleReplayPlayback = useCallback(() => {
+    if (speech.playbackState.messageId) {
+      speech.replayPlayback();
+      return;
+    }
+    handlePlayLatest();
+  }, [handlePlayLatest, speech]);
+
+  const handleReadingModeChange = useCallback(
+    (nextMode: SpeechReadingMode) => {
+      handleUpdatePreferences({ speechReadingMode: nextMode });
+      const activeMsgId = speech.playbackState.messageId;
+      const activeConvId = speech.playbackState.conversationId;
+      if (
+        (speech.playbackState.status === 'speaking' ||
+          speech.playbackState.status === 'paused') &&
+        activeMsgId &&
+        activeConvId
+      ) {
+        const conv = conversationsRef.current.find((item) => item.id === activeConvId);
+        const msg = conv?.messages.find((item) => item.id === activeMsgId);
+        if (conv && msg) {
+          speech.speakMessage(msg, conv.id, conv.title, nextMode);
+        }
+      }
+    },
+    [handleUpdatePreferences, speech]
+  );
+
+  const handleToggleSpeakMessage = useCallback(
+    (message: ChatMessage, mode: SpeechReadingMode) => {
+      const conv = conversationsRef.current.find((item) =>
+        item.messages.some((msg) => msg.id === message.id)
+      );
+      if (!conv) {
+        return;
+      }
+      speech.toggleMessagePlayback(message, conv.id, conv.title, mode);
+    },
+    [speech]
+  );
 
   const handleDismissNotice = useCallback(() => {
     setNotice(null);
@@ -829,10 +1107,10 @@ export default function App() {
           attachments={attachments}
           notice={notice}
           isLoading={isLoading}
-          openAIConfigured={openAIStatus.configured}
+          providerStatuses={providerStatuses}
           onInputChange={setInputValue}
           onSubmit={handleSubmitPrompt}
-          onProviderChange={setProviderId}
+          onProviderChange={handleProviderChange}
           onFilesSelected={handleFilesSelected}
           onRemoveAttachment={handleRemoveAttachment}
           onExpand={() => {
@@ -844,7 +1122,11 @@ export default function App() {
             setViewMode('minimized');
           }}
           onOpenSettings={() => setSettingsOpen(true)}
-          onMicrophoneClick={handleMicrophoneClick}
+          voiceInputState={voiceInput.voiceInputState}
+          onToggleVoiceInput={voiceInput.toggleRecording}
+          onStopVoiceInput={voiceInput.stopRecording}
+          onCancelVoiceInput={voiceInput.cancelRecording}
+          onDismissVoiceError={voiceInput.clearVoiceError}
           onEmptySubmitAttempt={handleEmptySubmitAttempt}
           onDismissNotice={handleDismissNotice}
           onDragStart={compactDrag.handleDragStart}
@@ -866,10 +1148,10 @@ export default function App() {
           preferences={preferences}
           notice={notice}
           isLoading={isLoading}
-          openAIConfigured={openAIStatus.configured}
+          providerStatuses={providerStatuses}
           onInputChange={setInputValue}
           onSubmit={handleSubmitPrompt}
-          onProviderChange={setProviderId}
+          onProviderChange={handleProviderChange}
           onFilesSelected={handleFilesSelected}
           onRemoveAttachment={handleRemoveAttachment}
           onSelectConversation={handleSelectConversation}
@@ -890,9 +1172,20 @@ export default function App() {
             setViewMode('minimized');
           }}
           onOpenSettings={() => setSettingsOpen(true)}
-          onMicrophoneClick={handleMicrophoneClick}
+          voiceInputState={voiceInput.voiceInputState}
+          onToggleVoiceInput={voiceInput.toggleRecording}
+          onStopVoiceInput={voiceInput.stopRecording}
+          onCancelVoiceInput={voiceInput.cancelRecording}
+          onDismissVoiceError={voiceInput.clearVoiceError}
+          playbackState={speech.playbackState}
+          onPlayLatest={handlePlayLatest}
+          onPausePlayback={speech.pausePlayback}
+          onResumePlayback={speech.resumePlayback}
+          onStopPlayback={speech.stopPlayback}
+          onReplayPlayback={handleReplayPlayback}
+          onReadingModeChange={handleReadingModeChange}
+          onToggleSpeakMessage={handleToggleSpeakMessage}
           onEmptySubmitAttempt={handleEmptySubmitAttempt}
-          onAudioPlaybackClick={handleAudioPlaybackClick}
           onDismissNotice={handleDismissNotice}
         />
       )}
@@ -909,8 +1202,11 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         preferences={preferences}
-        openAIStatus={openAIStatus}
-        onOpenAIStatusChange={setOpenAIStatus}
+        availableVoices={speech.availableVoices}
+        speechSupported={speech.playbackState.isSupported}
+        voiceInputSupported={voiceInput.voiceInputState.isSupported}
+        providerStatuses={providerStatuses}
+        onProviderStatusChange={handleProviderStatusChange}
         onUpdatePreferences={handleUpdatePreferences}
         onResetSamples={handleResetSamples}
         onClose={() => setSettingsOpen(false)}

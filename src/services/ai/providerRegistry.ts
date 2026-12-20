@@ -5,8 +5,8 @@ export const AI_PROVIDERS: readonly AIProvider[] = [
     id: 'anthropic',
     name: 'Claude',
     vendor: 'Anthropic',
-    modelLabel: 'Official API planned',
-    apiStatus: 'not_connected',
+    modelLabel: 'Official API ready',
+    apiStatus: 'configurable',
     description: 'Long-form synthesis, nuanced editorial writing, and structured reasoning.',
   },
   {
@@ -18,11 +18,19 @@ export const AI_PROVIDERS: readonly AIProvider[] = [
     description: 'Broad general intelligence, technical analysis, and rapid drafting.',
   },
   {
+    id: 'xai',
+    name: 'Grok',
+    vendor: 'xAI',
+    modelLabel: 'Official API ready',
+    apiStatus: 'configurable',
+    description: 'Direct reasoning, technical synthesis, and concise analytical dialogue.',
+  },
+  {
     id: 'google',
     name: 'Gemini',
     vendor: 'Google',
-    modelLabel: 'Official API planned',
-    apiStatus: 'not_connected',
+    modelLabel: 'Official API ready',
+    apiStatus: 'configurable',
     description: 'Multimodal comprehension, research synthesis, and extended context.',
   },
   {

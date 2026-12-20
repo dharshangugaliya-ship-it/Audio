@@ -54,7 +54,7 @@ export interface StructuredSummary {
   examples?: SummaryExample[];
   takeaway?: string;
   uncertaintyNote?: string;
-  engine: 'openai' | 'local';
+  engine: 'openai' | 'anthropic' | 'xai' | 'google' | 'local';
   model?: string;
   generatedAt: string;
   estimatedDurationSeconds: number;
@@ -66,5 +66,5 @@ export interface SummarizeRequestPayload {
   question?: string;
   originalResponse: string;
   mode: SummaryMode;
-  responseOrigin?: 'openai' | 'sample';
+  responseOrigin?: 'openai' | 'anthropic' | 'xai' | 'google' | 'sample';
 }

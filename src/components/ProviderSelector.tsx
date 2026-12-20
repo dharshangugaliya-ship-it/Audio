@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
-import { AI_PROVIDERS, getProviderById, type ProviderId } from '../services/ai';
+import {
+  AI_PROVIDERS,
+  getProviderById,
+  isLiveProviderId,
+  type LiveProviderId,
+  type ProviderId,
+  type ProviderStatusDTO,
+} from '../services/ai';
 
 interface ProviderSelectorProps {
   value: ProviderId;
   onChange: (providerId: ProviderId) => void;
   openAIConfigured?: boolean;
+  providerStatuses?: Partial<Record<LiveProviderId, ProviderStatusDTO>>;
   direction?: 'up' | 'down';
   align?: 'left' | 'right';
 }
@@ -14,6 +22,7 @@ export function ProviderSelector({
   value,
   onChange,
   openAIConfigured = false,
+  providerStatuses,
   direction = 'down',
   align = 'left',
 }: ProviderSelectorProps) {
@@ -78,7 +87,7 @@ export function ProviderSelector({
         <div
           role="listbox"
           aria-label="AI providers"
-          className={`absolute z-40 w-[268px] ${positionClasses} ${alignClasses} rounded-lg border border-[var(--audio-border)] bg-[var(--audio-surface-elevated)] audio-window-shadow py-1.5`}
+          className={`absolute z-40 w-[274px] ${positionClasses} ${alignClasses} rounded-lg border border-[var(--audio-border)] bg-[var(--audio-surface-elevated)] audio-window-shadow py-1.5`}
         >
           <div className="px-3 py-1.5 border-b border-[var(--audio-border)]/70">
             <p className="text-[11px] font-medium text-[var(--audio-ink-muted)]">
@@ -87,12 +96,16 @@ export function ProviderSelector({
           </div>
           {AI_PROVIDERS.map((provider) => {
             const isSelected = provider.id === value;
-            const statusText =
-              provider.id === 'openai'
-                ? openAIConfigured
-                  ? 'Live API connected'
-                  : 'Add API key in Settings'
-                : 'Sample responses · Not connected';
+            const live = isLiveProviderId(provider.id);
+            const isConfigured = isLiveProviderId(provider.id)
+              ? providerStatuses?.[provider.id]?.configured ??
+                (provider.id === 'openai' ? openAIConfigured : false)
+              : false;
+            const statusText = live
+              ? isConfigured
+                ? 'Live API connected'
+                : 'Add API key in Settings'
+              : 'Sample responses · Not connected';
 
             return (
               <button
@@ -120,7 +133,7 @@ export function ProviderSelector({
                   </div>
                   <p
                     className={`text-[11px] mt-0.5 leading-snug ${
-                      provider.id === 'openai' && openAIConfigured
+                      isConfigured
                         ? 'text-[var(--audio-accent)] font-medium'
                         : 'text-[var(--audio-ink-muted)]'
                     }`}

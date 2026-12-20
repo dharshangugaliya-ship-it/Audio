@@ -101,6 +101,7 @@ jobs:
           @(
             "## AUDIO $tag Windows Release"
             ""
+            "- **One-click download page:** [https://dharshangugaliya-ship-it.github.io/Audio/](https://dharshangugaliya-ship-it.github.io/Audio/)"
             "- **Direct installer download:** [$installerName]($downloadUrl)"
             "- **GitHub Release page:** [$releaseUrl]($releaseUrl)"
             "- **Update metadata:** ``latest.yml`` and ``$installerName.blockmap`` are attached to the release."

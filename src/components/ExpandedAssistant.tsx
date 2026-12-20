@@ -8,7 +8,9 @@ import { AudioPlaybackBar } from './AudioPlaybackBar';
 import { Composer } from './Composer';
 import { InlineNoticeBar } from './InlineNoticeBar';
 import { filterConversations, getLatestAssistantMessage } from '../lib/conversationUtils';
+import { getActiveSummary } from '../lib/summaryUtils';
 import { STARTER_PROMPTS, type ProviderId } from '../services/ai';
+import type { SummaryMode } from '../services/summarization';
 import type {
   AttachmentMeta,
   Conversation,
@@ -25,6 +27,9 @@ interface ExpandedAssistantProps {
   attachments: readonly AttachmentMeta[];
   expandedMessageIds: Record<string, boolean>;
   savedMessageIds: readonly string[];
+  savedOriginalIds: readonly string[];
+  summarizingByMessage: Record<string, SummaryMode | undefined>;
+  summaryErrorsByMessage: Record<string, { mode: SummaryMode; message: string } | undefined>;
   preferences: UserPreferences;
   notice: InlineNotice | null;
   isLoading: boolean;
@@ -39,6 +44,8 @@ interface ExpandedAssistantProps {
   onDeleteConversation: (id: string) => void;
   onToggleMessageExpand: (messageId: string) => void;
   onToggleMessageSave: (messageId: string) => void;
+  onToggleOriginalSave: (messageId: string) => void;
+  onRequestSummaryMode: (messageId: string, mode: SummaryMode) => void;
   onRetryMessage: (messageId: string) => void;
   onReadingSpeedChange: (speed: PlaybackSpeed) => void;
   onCollapse: () => void;
@@ -58,6 +65,9 @@ export function ExpandedAssistant({
   attachments,
   expandedMessageIds,
   savedMessageIds,
+  savedOriginalIds,
+  summarizingByMessage,
+  summaryErrorsByMessage,
   preferences,
   notice,
   isLoading,
@@ -72,6 +82,8 @@ export function ExpandedAssistant({
   onDeleteConversation,
   onToggleMessageExpand,
   onToggleMessageSave,
+  onToggleOriginalSave,
+  onRequestSummaryMode,
   onRetryMessage,
   onReadingSpeedChange,
   onCollapse,
@@ -89,12 +101,17 @@ export function ExpandedAssistant({
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
   const savedSet = new Set(savedMessageIds);
+  const savedOriginalSet = new Set(savedOriginalIds);
+  const totalSavedCount = new Set([...savedMessageIds, ...savedOriginalIds]).size;
   const tabFilteredConversations =
     activeTab === 'saved'
-      ? conversations.filter((conv) => conv.messages.some((msg) => savedSet.has(msg.id)))
+      ? conversations.filter((conv) =>
+          conv.messages.some((msg) => savedSet.has(msg.id) || savedOriginalSet.has(msg.id))
+        )
       : conversations;
   const filteredConversations = filterConversations(tabFilteredConversations, searchQuery);
   const latestAssistant = getLatestAssistantMessage(activeConversation);
+  const latestActiveSummary = getActiveSummary(latestAssistant?.response);
   const messageCount = activeConversation?.messages.length ?? 0;
 
   useEffect(() => {
@@ -205,7 +222,7 @@ export function ExpandedAssistant({
               conversations={filteredConversations}
               activeId={activeConversation?.id ?? null}
               activeTab={activeTab}
-              savedCount={savedMessageIds.length}
+              savedCount={totalSavedCount}
               searchQuery={searchQuery}
               onTabChange={setActiveTab}
               onSearchChange={setSearchQuery}
@@ -230,7 +247,7 @@ export function ExpandedAssistant({
                 conversations={filteredConversations}
                 activeId={activeConversation?.id ?? null}
                 activeTab={activeTab}
-                savedCount={savedMessageIds.length}
+                savedCount={totalSavedCount}
                 searchQuery={searchQuery}
                 onTabChange={setActiveTab}
                 onSearchChange={setSearchQuery}
@@ -295,8 +312,13 @@ export function ExpandedAssistant({
                       message={message}
                       isExpanded={Boolean(expandedMessageIds[message.id])}
                       isSaved={savedSet.has(message.id)}
+                      isOriginalSaved={savedOriginalSet.has(message.id)}
+                      summarizingMode={summarizingByMessage[message.id] ?? null}
+                      summaryError={summaryErrorsByMessage[message.id] ?? null}
                       onToggleExpand={onToggleMessageExpand}
                       onToggleSave={onToggleMessageSave}
+                      onToggleSaveOriginal={onToggleOriginalSave}
+                      onRequestSummaryMode={onRequestSummaryMode}
                       onRetry={onRetryMessage}
                       onOpenSettings={onOpenSettings}
                       readingScale={preferences.readingScale}
@@ -316,7 +338,10 @@ export function ExpandedAssistant({
               {latestAssistant?.response && (
                 <AudioPlaybackBar
                   title={activeConversation?.title ?? 'Current response'}
-                  durationSeconds={latestAssistant.response.audioDurationSeconds}
+                  durationSeconds={
+                    latestActiveSummary?.estimatedDurationSeconds ??
+                    latestAssistant.response.audioDurationSeconds
+                  }
                   speed={preferences.readingSpeed}
                   onSpeedChange={onReadingSpeedChange}
                   onAttemptPlayback={onAudioPlaybackClick}

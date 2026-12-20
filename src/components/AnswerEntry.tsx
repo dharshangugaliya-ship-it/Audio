@@ -9,15 +9,29 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { formatAnswerForClipboard, formatFileSize } from '../lib/attachmentUtils';
+import {
+  formatOriginalResponseForClipboard,
+  formatStructuredSummaryForClipboard,
+  getActiveSummary,
+  getOriginalResponseText,
+} from '../lib/summaryUtils';
 import { getProviderById, type ChatMessage } from '../services/ai';
+import type { SummaryMode } from '../services/summarization';
 import type { ReadingScale } from '../types/audio';
+import { StructuredSummaryView } from './StructuredSummaryView';
+import { SummaryControlsBar } from './SummaryControlsBar';
 
 interface AnswerEntryProps {
   message: ChatMessage;
   isExpanded: boolean;
   isSaved: boolean;
+  isOriginalSaved?: boolean;
+  summarizingMode?: SummaryMode | null;
+  summaryError?: { mode: SummaryMode; message: string } | null;
   onToggleExpand: (messageId: string) => void;
   onToggleSave: (messageId: string) => void;
+  onToggleSaveOriginal?: (messageId: string) => void;
+  onRequestSummaryMode?: (messageId: string, mode: SummaryMode) => void;
   onRetry?: (messageId: string) => void;
   onOpenSettings?: () => void;
   readingScale: ReadingScale;
@@ -54,22 +68,36 @@ export function AnswerEntry({
   message,
   isExpanded,
   isSaved,
+  isOriginalSaved = false,
+  summarizingMode = null,
+  summaryError = null,
   onToggleExpand,
   onToggleSave,
+  onToggleSaveOriginal,
+  onRequestSummaryMode,
   onRetry,
   onOpenSettings,
   readingScale,
   isLast = false,
 }: AnswerEntryProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedOriginal, setCopiedOriginal] = useState(false);
 
   useEffect(() => {
-    if (!copied) {
+    if (!copiedSummary) {
       return;
     }
-    const timer = window.setTimeout(() => setCopied(false), 1800);
+    const timer = window.setTimeout(() => setCopiedSummary(false), 1800);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [copiedSummary]);
+
+  useEffect(() => {
+    if (!copiedOriginal) {
+      return;
+    }
+    const timer = window.setTimeout(() => setCopiedOriginal(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedOriginal]);
 
   const provider = getProviderById(message.providerId);
   const bodySize =
@@ -203,14 +231,29 @@ export function AnswerEntry({
     return null;
   }
 
-  async function handleCopy() {
-    const ok = await writeTextToClipboard(formatAnswerForClipboard(message));
+  const isLive = response.origin === 'openai';
+  const activeSummary = getActiveSummary(response);
+  const originalText = getOriginalResponseText(response);
+  const originalWordCount = originalText
+    ? originalText.trim().split(/\s+/).filter(Boolean).length
+    : 0;
+
+  async function handleCopySummary() {
+    const text = activeSummary
+      ? formatStructuredSummaryForClipboard(activeSummary, isLive ? 'openai' : 'sample')
+      : formatAnswerForClipboard(message);
+    const ok = await writeTextToClipboard(text);
     if (ok) {
-      setCopied(true);
+      setCopiedSummary(true);
     }
   }
 
-  const isLive = response.origin === 'openai';
+  async function handleCopyOriginal() {
+    const ok = await writeTextToClipboard(formatOriginalResponseForClipboard(message));
+    if (ok) {
+      setCopiedOriginal(true);
+    }
+  }
 
   return (
     <article
@@ -231,26 +274,86 @@ export function AnswerEntry({
                   <span className="audio-mono text-[11px]">{response.model}</span>
                 </>
               )}
+              {activeSummary && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {activeSummary.engine === 'openai'
+                      ? 'Structured summary'
+                      : 'Extractive summary'}
+                  </span>
+                </>
+              )}
             </>
           ) : (
             <>
               <span className="font-medium text-[var(--audio-ink-secondary)]">Summary</span>
               <span aria-hidden="true">·</span>
-              <span>{response.note}</span>
+              <span>{activeSummary ? activeSummary.note : response.note}</span>
             </>
           )}
         </div>
 
-        <h2
-          className={`audio-serif font-medium text-[var(--audio-ink)] tracking-[-0.01em] mb-4 ${headingSize}`}
-          style={{ textWrap: 'balance' }}
-        >
-          {response.headline}
-        </h2>
+        {onRequestSummaryMode && (
+          <SummaryControlsBar
+            activeMode={activeSummary?.mode ?? null}
+            cachedSummaries={response.summaries}
+            loadingMode={summarizingMode}
+            onSelectMode={(mode) => onRequestSummaryMode(message.id, mode)}
+          />
+        )}
 
-        <p className={`text-[var(--audio-ink-secondary)] ${bodySize}`}>
-          {response.summary}
-        </p>
+        {summarizingMode ? (
+          <div
+            data-testid="summary-loading"
+            aria-busy="true"
+            aria-live="polite"
+            className="space-y-3 py-2"
+          >
+            <p className="text-[12px] text-[var(--audio-ink-muted)]">
+              Structuring summary from the preserved original response…
+            </p>
+            <div className="h-6 w-3/4 rounded bg-[var(--audio-surface-subtle)] animate-pulse" />
+            <div className="h-3.5 w-full rounded bg-[var(--audio-surface-subtle)]/85 animate-pulse" />
+            <div className="h-3.5 w-5/6 rounded bg-[var(--audio-surface-subtle)]/85 animate-pulse" />
+          </div>
+        ) : summaryError ? (
+          <div
+            role="alert"
+            className="rounded-md border border-[var(--audio-border-strong)]/60 bg-[var(--audio-surface-subtle)] px-4 py-3.5 space-y-2.5 mb-2"
+          >
+            <p className="text-[12.5px] font-medium text-[var(--audio-ink)]">
+              Could not update summary
+            </p>
+            <p className="text-[13px] text-[var(--audio-ink-secondary)] leading-relaxed">
+              {summaryError.message} Your original complete response remains intact below.
+            </p>
+            {onRequestSummaryMode && (
+              <button
+                type="button"
+                onClick={() => onRequestSummaryMode(message.id, summaryError.mode)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--audio-border-strong)] bg-[var(--audio-surface-elevated)] hover:border-[var(--audio-ink)] text-[12px] font-medium text-[var(--audio-ink)] audio-panel-transition"
+              >
+                <RotateCcw size={12} strokeWidth={1.6} />
+                <span>Retry summary</span>
+              </button>
+            )}
+          </div>
+        ) : activeSummary ? (
+          <StructuredSummaryView summary={activeSummary} readingScale={readingScale} />
+        ) : (
+          <>
+            <h2
+              className={`audio-serif font-medium text-[var(--audio-ink)] tracking-[-0.01em] mb-4 ${headingSize}`}
+              style={{ textWrap: 'balance' }}
+            >
+              {response.headline}
+            </h2>
+            <p className={`text-[var(--audio-ink-secondary)] ${bodySize}`}>
+              {response.summary}
+            </p>
+          </>
+        )}
 
         <div className="mt-6 pt-5 border-t border-[var(--audio-border)]/65 flex flex-wrap items-center justify-between gap-3">
           <button
@@ -261,10 +364,8 @@ export function AnswerEntry({
           >
             <span>
               {isExpanded
-                ? 'Collapse full response'
-                : isLive
-                  ? 'Read complete response'
-                  : 'Read full response'}
+                ? 'Collapse original response'
+                : 'Read original response'}
             </span>
             {isExpanded ? (
               <ChevronUp size={14} strokeWidth={1.6} className="text-[var(--audio-accent)]" />
@@ -274,31 +375,25 @@ export function AnswerEntry({
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!isLive && (
-              <span className="hidden sm:inline text-[11.5px] text-[var(--audio-ink-muted)] mr-1 whitespace-nowrap">
-                {response.fullSections.length} sections
-              </span>
-            )}
-
             <button
               type="button"
-              onClick={handleCopy}
-              aria-label={copied ? 'Answer copied' : 'Copy answer'}
+              onClick={handleCopySummary}
+              aria-label={copiedSummary ? 'Summary copied' : 'Copy summary'}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--audio-ink-secondary)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)] audio-panel-transition whitespace-nowrap shrink-0"
             >
-              {copied ? (
+              {copiedSummary ? (
                 <Check size={13} strokeWidth={1.8} className="text-[var(--audio-accent)]" />
               ) : (
                 <Copy size={13} strokeWidth={1.6} />
               )}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
+              <span>{copiedSummary ? 'Copied' : 'Copy summary'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => onToggleSave(message.id)}
               aria-pressed={isSaved}
-              aria-label={isSaved ? 'Remove saved answer' : 'Save answer'}
+              aria-label={isSaved ? 'Remove saved summary' : 'Save summary'}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] audio-panel-transition whitespace-nowrap shrink-0 ${
                 isSaved
                   ? 'text-[var(--audio-accent)] bg-[var(--audio-surface-subtle)] font-medium'
@@ -316,29 +411,87 @@ export function AnswerEntry({
         </div>
 
         {isExpanded && (
-          <div className="mt-7 space-y-6 pt-1">
-            {isLive && response.rawText ? (
-              <div className="space-y-4">
-                <p className="text-[11.5px] text-[var(--audio-ink-muted)]">
+          <div
+            data-testid="original-response-panel"
+            className="mt-7 pt-5 border-t border-[var(--audio-border)]/55 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11.5px] text-[var(--audio-ink-muted)]">
+                <span className="font-medium text-[var(--audio-ink-secondary)]">
                   Original complete response
-                </p>
-                <div className={`text-[var(--audio-ink-secondary)] whitespace-pre-wrap ${bodySize}`}>
-                  {response.rawText}
-                </div>
+                </span>
+                {originalWordCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="audio-mono text-[11px]">{originalWordCount} words</span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyOriginal}
+                  aria-label={copiedOriginal ? 'Original response copied' : 'Copy original response'}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11.5px] text-[var(--audio-ink-muted)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)] audio-panel-transition whitespace-nowrap shrink-0"
+                >
+                  {copiedOriginal ? (
+                    <Check size={12} strokeWidth={1.8} className="text-[var(--audio-accent)]" />
+                  ) : (
+                    <Copy size={12} strokeWidth={1.6} />
+                  )}
+                  <span>{copiedOriginal ? 'Copied' : 'Copy original'}</span>
+                </button>
+
+                {onToggleSaveOriginal && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSaveOriginal(message.id)}
+                    aria-pressed={isOriginalSaved}
+                    aria-label={
+                      isOriginalSaved
+                        ? 'Remove saved original response'
+                        : 'Save original response'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11.5px] audio-panel-transition whitespace-nowrap shrink-0 ${
+                      isOriginalSaved
+                        ? 'text-[var(--audio-accent)] bg-[var(--audio-surface-subtle)] font-medium'
+                        : 'text-[var(--audio-ink-muted)] hover:text-[var(--audio-ink)] hover:bg-[var(--audio-surface-subtle)]'
+                    }`}
+                  >
+                    <Bookmark
+                      size={12}
+                      strokeWidth={1.6}
+                      fill={isOriginalSaved ? 'currentColor' : 'none'}
+                    />
+                    <span>{isOriginalSaved ? 'Saved original' : 'Save original'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {response.rawText ? (
+              <div
+                data-testid="original-response-raw"
+                className={`text-[var(--audio-ink-secondary)] whitespace-pre-wrap break-words ${bodySize}`}
+              >
+                {response.rawText}
               </div>
             ) : (
-              response.fullSections.map((section, idx) => (
-                <section key={section.heading ?? `section-${idx}`} className="space-y-2">
-                  {section.heading && (
-                    <h3 className="audio-serif text-[22px] font-medium text-[var(--audio-ink)] leading-snug">
-                      {section.heading}
-                    </h3>
-                  )}
-                  <p className={`text-[var(--audio-ink-secondary)] ${bodySize}`}>
-                    {section.body}
-                  </p>
-                </section>
-              ))
+              <div className="space-y-6">
+                {response.fullSections.map((section, idx) => (
+                  <section key={section.heading ?? `section-${idx}`} className="space-y-2">
+                    {section.heading && (
+                      <h3 className="audio-serif text-[22px] font-medium text-[var(--audio-ink)] leading-snug">
+                        {section.heading}
+                      </h3>
+                    )}
+                    <p className={`text-[var(--audio-ink-secondary)] whitespace-pre-wrap ${bodySize}`}>
+                      {section.body}
+                    </p>
+                  </section>
+                ))}
+              </div>
             )}
           </div>
         )}

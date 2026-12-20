@@ -12,6 +12,8 @@ import {
   getOpenAIStatus,
   setRuntimeOpenAIKey,
 } from './server/providerStore.ts';
+import { summarizeResponse } from './server/summarizationEngine.ts';
+import { isSummaryMode } from './server/summarizationTypes.ts';
 import type { IncomingChatMessage } from './server/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,6 +22,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16_000;
+const MAX_SUMMARY_SOURCE_CHARS = 32_000;
+const MAX_SUMMARY_QUESTION_CHARS = 2_000;
 
 function sanitizeIncomingMessages(raw: unknown): IncomingChatMessage[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_MESSAGES) {
@@ -134,6 +138,67 @@ async function startServer() {
         messages,
       });
       res.json(responsePayload);
+    } catch (error) {
+      const normalized = normalizeOpenAIError(error);
+      res.status(normalized.status).json({
+        code: normalized.code,
+        message: normalized.message,
+      });
+    }
+  });
+
+  app.post('/api/summarize', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      question?: unknown;
+      originalResponse?: unknown;
+      mode?: unknown;
+      responseOrigin?: unknown;
+    };
+
+    const originalResponse =
+      typeof body.originalResponse === 'string' ? body.originalResponse.trim() : '';
+    if (!originalResponse) {
+      res.status(400).json({
+        code: 'BAD_REQUEST',
+        message: 'A non-empty original response is required for summarization.',
+      });
+      return;
+    }
+
+    if (originalResponse.length > MAX_SUMMARY_SOURCE_CHARS) {
+      res.status(400).json({
+        code: 'BAD_REQUEST',
+        message: 'The original response exceeds the maximum length supported for summarization.',
+      });
+      return;
+    }
+
+    if (!isSummaryMode(body.mode)) {
+      res.status(400).json({
+        code: 'BAD_REQUEST',
+        message: 'Unsupported summary mode requested.',
+      });
+      return;
+    }
+
+    const question =
+      typeof body.question === 'string'
+        ? body.question.trim().slice(0, MAX_SUMMARY_QUESTION_CHARS)
+        : undefined;
+
+    const responseOrigin =
+      body.responseOrigin === 'openai' || body.responseOrigin === 'sample'
+        ? body.responseOrigin
+        : undefined;
+
+    try {
+      const summary = await summarizeResponse({
+        question,
+        originalResponse,
+        mode: body.mode,
+        responseOrigin,
+      });
+      res.json(summary);
     } catch (error) {
       const normalized = normalizeOpenAIError(error);
       res.status(normalized.status).json({

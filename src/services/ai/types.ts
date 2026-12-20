@@ -1,3 +1,5 @@
+import type { StructuredSummary, SummaryMode } from '../summarization';
+
 export type ProviderId = 'anthropic' | 'openai' | 'google' | 'local';
 
 export interface AIProvider {
@@ -21,6 +23,8 @@ export interface AssistantResponsePayload {
   rawText?: string;
   model?: string;
   origin?: 'sample' | 'openai';
+  activeSummaryMode?: SummaryMode;
+  summaries?: Partial<Record<SummaryMode, StructuredSummary>>;
 }
 
 export interface MessageAttachment {

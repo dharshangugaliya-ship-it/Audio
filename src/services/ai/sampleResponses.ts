@@ -117,6 +117,64 @@ export const SAMPLE_LIBRARY: { keywords: string[]; payload: AssistantResponsePay
       note: 'Demonstration data · Sample response',
     },
   },
+  {
+    keywords: [
+      'math',
+      'formula',
+      'equation',
+      'bayesian',
+      'bayes',
+      'probability',
+      'algorithm',
+      'complexity',
+      'big o',
+      'quicksort',
+      'binary search',
+      'technical',
+    ],
+    payload: {
+      headline: 'Binary search halves the remaining search space on each comparison for O(log n) lookup time.',
+      summary:
+        'When an array is sorted, binary search compares the target against the midpoint and discards half of the candidates every step. This reduces worst-case lookup time from O(n) to O(log₂ n) while using O(1) extra space iteratively.',
+      rawText: `Binary search finds a target value in a sorted array in logarithmic time by halving the search interval on each step.
+
+## Core Complexity Formulas
+Worst-case time complexity is T(n) = T(n / 2) + O(1), which resolves to O(log₂ n) comparisons. Space complexity is O(1) for the iterative form and O(log₂ n) for the recursive call stack.
+
+## Step-by-step Algorithm
+1. Initialize low = 0 and high = n - 1 covering the sorted array bounds.
+2. Compute mid = low + Math.floor((high - low) / 2) to prevent integer overflow.
+3. If arr[mid] === target, return mid immediately.
+4. If arr[mid] < target, move low = mid + 1; otherwise move high = mid - 1.
+5. Repeat while low <= high; if the loop exits, return -1 because the target is absent.
+
+## Worked Example
+For example, searching for target = 23 in [4, 9, 15, 23, 38, 52, 71] checks index 3 (value 23) on the very first comparison. In a worst-case 1,000,000-element sorted array, binary search takes at most 20 comparisons compared to up to 1,000,000 for linear scan.
+
+## Limitations & Uncertainty
+Binary search requires strictly sorted input and random access; maintaining sorted order during frequent inserts may degrade overall throughput depending on workload distribution, and real-world latency also depends on CPU cache locality.`,
+      fullSections: [
+        {
+          heading: 'Core Complexity Formulas',
+          body: 'Worst-case time complexity is T(n) = T(n / 2) + O(1), which resolves to O(log₂ n) comparisons. Space complexity is O(1) for the iterative form and O(log₂ n) for the recursive call stack.',
+        },
+        {
+          heading: 'Step-by-step Algorithm',
+          body: '1. Initialize low = 0 and high = n - 1 covering the sorted array bounds.\n2. Compute mid = low + Math.floor((high - low) / 2) to prevent integer overflow.\n3. If arr[mid] === target, return mid immediately.\n4. If arr[mid] < target, move low = mid + 1; otherwise move high = mid - 1.\n5. Repeat while low <= high; if the loop exits, return -1 because the target is absent.',
+        },
+        {
+          heading: 'Worked Example',
+          body: 'For example, searching for target = 23 in [4, 9, 15, 23, 38, 52, 71] checks index 3 (value 23) on the very first comparison. In a worst-case 1,000,000-element sorted array, binary search takes at most 20 comparisons compared to up to 1,000,000 for linear scan.',
+        },
+        {
+          heading: 'Limitations & Uncertainty',
+          body: 'Binary search requires strictly sorted input and random access; maintaining sorted order during frequent inserts may degrade overall throughput depending on workload distribution, and real-world latency also depends on CPU cache locality.',
+        },
+      ],
+      audioDurationSeconds: 112,
+      note: 'Demonstration data · Sample response',
+    },
+  },
 ];
 
 export const INITIAL_CONVERSATIONS: readonly SampleConversationSeed[] = [

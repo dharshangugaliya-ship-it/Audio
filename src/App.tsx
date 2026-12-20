@@ -18,6 +18,10 @@ import {
   replaceAssistantMessage,
 } from './lib/conversationUtils';
 import {
+  getOriginalResponseText,
+  updateMessageSummaryCache,
+} from './lib/summaryUtils';
+import {
   DEFAULT_PROVIDER_ID,
   INITIAL_CONVERSATIONS,
   OpenAIClientError,
@@ -29,6 +33,11 @@ import {
   type OpenAIProviderStatus,
   type ProviderId,
 } from './services/ai';
+import {
+  SummarizationClientError,
+  requestStructuredSummary,
+  type SummaryMode,
+} from './services/summarization';
 import {
   PLAYBACK_SPEED_OPTIONS,
   type AssistantViewMode,
@@ -42,6 +51,7 @@ import {
 const PREFERENCES_STORAGE_KEY = 'audio_phase2_preferences';
 const CONVERSATIONS_STORAGE_KEY = 'audio_phase2_conversations';
 const SAVED_STORAGE_KEY = 'audio_phase2_saved_answers';
+const SAVED_ORIGINALS_STORAGE_KEY = 'audio_phase4_saved_originals';
 
 const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'warm',
@@ -119,9 +129,9 @@ function loadInitialConversations(): Conversation[] {
   }
 }
 
-function loadInitialSavedIds(): string[] {
+function loadInitialSavedIds(storageKey: string = SAVED_STORAGE_KEY): string[] {
   try {
-    const raw = window.localStorage.getItem(SAVED_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) {
       return [];
     }
@@ -180,7 +190,18 @@ export default function App() {
     return initial[0]?.id ?? null;
   });
   const [expandedMessageIds, setExpandedMessageIds] = useState<Record<string, boolean>>({});
-  const [savedMessageIds, setSavedMessageIds] = useState<string[]>(loadInitialSavedIds);
+  const [savedMessageIds, setSavedMessageIds] = useState<string[]>(() =>
+    loadInitialSavedIds(SAVED_STORAGE_KEY)
+  );
+  const [savedOriginalIds, setSavedOriginalIds] = useState<string[]>(() =>
+    loadInitialSavedIds(SAVED_ORIGINALS_STORAGE_KEY)
+  );
+  const [summarizingByMessage, setSummarizingByMessage] = useState<
+    Record<string, SummaryMode | undefined>
+  >({});
+  const [summaryErrorsByMessage, setSummaryErrorsByMessage] = useState<
+    Record<string, { mode: SummaryMode; message: string } | undefined>
+  >({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState<InlineNotice | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
@@ -244,6 +265,14 @@ export default function App() {
     }
   }, [savedMessageIds]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SAVED_ORIGINALS_STORAGE_KEY, JSON.stringify(savedOriginalIds));
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+  }, [savedOriginalIds]);
+
   const activeConversation =
     conversations.find((item) => item.id === activeConversationId) ?? null;
 
@@ -255,6 +284,125 @@ export default function App() {
       setProviderId(patch.defaultProviderId);
     }
   }, []);
+
+  const runSummarizationForMessage = useCallback(
+    async (options: {
+      conversationId: string;
+      messageId: string;
+      question?: string;
+      originalResponse: string;
+      mode: SummaryMode;
+      responseOrigin: 'openai' | 'sample';
+    }) => {
+      const { conversationId, messageId, question, originalResponse, mode, responseOrigin } =
+        options;
+
+      setSummarizingByMessage((prev) => ({ ...prev, [messageId]: mode }));
+      setSummaryErrorsByMessage((prev) => ({ ...prev, [messageId]: undefined }));
+
+      try {
+        const structured = await requestStructuredSummary({
+          question,
+          originalResponse,
+          mode,
+          responseOrigin,
+        });
+        setConversations((prev) =>
+          prev.map((conv) => {
+            if (conv.id !== conversationId) {
+              return conv;
+            }
+            return {
+              ...conv,
+              messages: conv.messages.map((msg) => {
+                if (msg.id !== messageId || !msg.response) {
+                  return msg;
+                }
+                return {
+                  ...msg,
+                  response: updateMessageSummaryCache(msg.response, structured),
+                };
+              }),
+            };
+          })
+        );
+      } catch (error) {
+        const message =
+          error instanceof SummarizationClientError
+            ? error.message
+            : 'Unable to structure this summary right now. Please retry.';
+        setSummaryErrorsByMessage((prev) => ({
+          ...prev,
+          [messageId]: { mode, message },
+        }));
+      } finally {
+        setSummarizingByMessage((prev) => {
+          const next = { ...prev };
+          delete next[messageId];
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const handleRequestSummaryMode = useCallback(
+    (messageId: string, mode: SummaryMode) => {
+      const conv = conversationsRef.current.find((item) =>
+        item.messages.some((msg) => msg.id === messageId)
+      );
+      if (!conv) {
+        return;
+      }
+      const msgIndex = conv.messages.findIndex((msg) => msg.id === messageId);
+      const targetMsg = conv.messages[msgIndex];
+      if (!targetMsg?.response) {
+        return;
+      }
+
+      // Cost & performance: return cached summary immediately with zero extra API calls.
+      const cached = targetMsg.response.summaries?.[mode];
+      if (cached) {
+        setSummaryErrorsByMessage((prev) => ({ ...prev, [messageId]: undefined }));
+        setConversations((prev) =>
+          prev.map((item) => {
+            if (item.id !== conv.id) {
+              return item;
+            }
+            return {
+              ...item,
+              messages: item.messages.map((msg) =>
+                msg.id === messageId && msg.response
+                  ? {
+                      ...msg,
+                      response: { ...msg.response, activeSummaryMode: mode },
+                    }
+                  : msg
+              ),
+            };
+          })
+        );
+        return;
+      }
+
+      const precedingUser = msgIndex > 0 ? conv.messages[msgIndex - 1] : null;
+      const question = precedingUser?.role === 'user' ? precedingUser.text : conv.title;
+      const originalResponse = getOriginalResponseText(targetMsg.response);
+      if (!originalResponse) {
+        return;
+      }
+
+      void runSummarizationForMessage({
+        conversationId: conv.id,
+        messageId,
+        question,
+        originalResponse,
+        mode,
+        responseOrigin: targetMsg.response.origin === 'openai' ? 'openai' : 'sample',
+      });
+    },
+    [runSummarizationForMessage]
+  );
 
   const resolveSampleResponse = useCallback(
     (options: {
@@ -276,9 +424,10 @@ export default function App() {
             providerId: requestProviderId,
             conversationId,
           });
+          const preservedRaw = getOriginalResponseText(payload);
           const readyMessage = createSampleAssistantMessage(
             assistantMessageId,
-            { ...payload, origin: 'sample' },
+            { ...payload, origin: 'sample', rawText: preservedRaw },
             requestProviderId,
             resolvedAt
           );
@@ -288,6 +437,15 @@ export default function App() {
           if (preferences.defaultAnswerView === 'full') {
             setExpandedMessageIds((prev) => ({ ...prev, [assistantMessageId]: true }));
           }
+          // Pipeline: Original response -> Summarization engine -> Structured answer
+          void runSummarizationForMessage({
+            conversationId,
+            messageId: assistantMessageId,
+            question: prompt,
+            originalResponse: preservedRaw,
+            mode: 'short',
+            responseOrigin: 'sample',
+          });
         } catch {
           setConversations((prev) =>
             replaceAssistantMessage(prev, conversationId, assistantMessageId, {
@@ -310,7 +468,7 @@ export default function App() {
 
       pendingTimersRef.current.push(timerId);
     },
-    [preferences.defaultAnswerView]
+    [preferences.defaultAnswerView, runSummarizationForMessage]
   );
 
   const resolveOpenAIResponse = useCallback(
@@ -341,6 +499,19 @@ export default function App() {
         if (preferences.defaultAnswerView === 'full') {
           setExpandedMessageIds((prev) => ({ ...prev, [assistantMessageId]: true }));
         }
+        const latestUserTurn = [...contextTurns].reverse().find((t) => t.role === 'user')?.content;
+        const originalText = getOriginalResponseText(payload);
+        if (originalText) {
+          // Pipeline: OpenAI original response -> Summarization engine -> Structured answer
+          void runSummarizationForMessage({
+            conversationId,
+            messageId: assistantMessageId,
+            question: latestUserTurn,
+            originalResponse: originalText,
+            mode: 'short',
+            responseOrigin: 'openai',
+          });
+        }
       } catch (error) {
         const resolvedAt = new Date().toISOString();
         const message =
@@ -366,7 +537,7 @@ export default function App() {
         setPendingCount((prev) => Math.max(0, prev - 1));
       }
     },
-    [preferences.defaultAnswerView]
+    [preferences.defaultAnswerView, runSummarizationForMessage]
   );
 
   const handleSubmitPrompt = useCallback(
@@ -564,6 +735,10 @@ export default function App() {
     setSavedMessageIds((prev) => toggleSavedId(prev, messageId));
   }, []);
 
+  const handleToggleOriginalSave = useCallback((messageId: string) => {
+    setSavedOriginalIds((prev) => toggleSavedId(prev, messageId));
+  }, []);
+
   const handleNewConversation = useCallback(() => {
     setActiveConversationId(null);
     setInputValue('');
@@ -582,6 +757,7 @@ export default function App() {
       if (target) {
         const removedIds = new Set(target.messages.map((msg) => msg.id));
         setSavedMessageIds((saved) => saved.filter((savedId) => !removedIds.has(savedId)));
+        setSavedOriginalIds((saved) => saved.filter((savedId) => !removedIds.has(savedId)));
       }
       const next = prev.filter((item) => item.id !== id);
       setActiveConversationId((currentActive) =>
@@ -601,6 +777,9 @@ export default function App() {
     setActiveConversationId(fresh[0]?.id ?? null);
     setExpandedMessageIds({});
     setSavedMessageIds([]);
+    setSavedOriginalIds([]);
+    setSummarizingByMessage({});
+    setSummaryErrorsByMessage({});
     setAttachments([]);
     setNotice(null);
   }, []);
@@ -681,6 +860,9 @@ export default function App() {
           attachments={attachments}
           expandedMessageIds={expandedMessageIds}
           savedMessageIds={savedMessageIds}
+          savedOriginalIds={savedOriginalIds}
+          summarizingByMessage={summarizingByMessage}
+          summaryErrorsByMessage={summaryErrorsByMessage}
           preferences={preferences}
           notice={notice}
           isLoading={isLoading}
@@ -695,6 +877,8 @@ export default function App() {
           onDeleteConversation={handleDeleteConversation}
           onToggleMessageExpand={handleToggleMessageExpand}
           onToggleMessageSave={handleToggleMessageSave}
+          onToggleOriginalSave={handleToggleOriginalSave}
+          onRequestSummaryMode={handleRequestSummaryMode}
           onRetryMessage={handleRetryMessage}
           onReadingSpeedChange={(speed) => handleUpdatePreferences({ readingSpeed: speed })}
           onCollapse={() => {

@@ -38,7 +38,6 @@ win:
         - x64
   icon: electron/assets/icon.ico
   artifactName: AUDIO-Setup-${version}-x64.${ext}
-  publisherName: AUDIO
   requestedExecutionLevel: asInvoker
 
 nsis:
